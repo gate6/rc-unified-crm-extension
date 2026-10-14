@@ -201,6 +201,106 @@ async function getOauthInfo({ hostname, rcAccountId, platform } = {}) {
     };
 }
 
+// Token refresh override (core calls this instead of its generic refresh when present).
+// Why: a failed refresh makes core return isRevokeUserSession, which the RC extension shows
+// as "User session expired. Please connect again." and kicks the agent to the Connect page.
+// Two things made the generic path fail for ServiceNow after every call:
+//   1. Core builds the OAuth app from getOauthInfo({ hostname }) only. With several platform
+//      keys (servicenow, gate6.servicenow, gate6.servicenowtest) sharing a hostname, the
+//      hostname lookup can resolve ANOTHER key's clientId/secret, which the token endpoint
+//      rejects. The user row's own rcAccountId + platform is authoritative, so use that.
+//   2. The access token expires between calls, and the end of a call fires several requests
+//      at once (call log, disposition, contact lookup). Each one refreshed in parallel with
+//      the same refresh token; the losers failed and revoked the session even though the
+//      winner had already stored a valid token.
+const refreshesInFlight = new Map();
+const TOKEN_EXPIRY_BUFFER_MINUTES = 2;
+const REFRESH_RELOAD_ATTEMPTS = 3;
+const REFRESH_RELOAD_DELAY_MS = 1000;
+
+function isTokenExpiring(tokenExpiry) {
+    return !tokenExpiry || moment(tokenExpiry).isBefore(moment().add(TOKEN_EXPIRY_BUFFER_MINUTES, 'minutes'));
+}
+
+async function resolveRefreshOAuthApp(oauthApp, user) {
+    if (!user?.rcAccountId || !user?.platform) return oauthApp;
+    try {
+        const managed = await managedOAuthCore.resolveManagedOAuthInfo({ rcAccountId: user.rcAccountId, platform: user.platform });
+        const info = managed?.oauthInfo;
+        if (info?.clientId && info?.accessTokenUri) {
+            const { getOAuthApp } = require('@app-connect/core/lib/oauth');
+            return getOAuthApp(info);
+        }
+    } catch (error) {
+        console.error('[ServiceNow][refreshToken] failed to resolve managed OAuth for user:', user.id, error.message);
+    }
+    return oauthApp;
+}
+
+async function refreshUserToken(oauthApp, user) {
+    const refreshApp = await resolveRefreshOAuthApp(oauthApp, user);
+    try {
+        const token = refreshApp.createToken(user.accessToken, user.refreshToken);
+        const { accessToken, refreshToken, expires } = await token.refresh();
+        user.accessToken = accessToken;
+        // ServiceNow may omit refresh_token on refresh; keep the existing one in that case.
+        user.refreshToken = refreshToken || user.refreshToken;
+        user.tokenExpiry = expires;
+        await user.save();
+        console.log('[ServiceNow][refreshToken] success', { userId: user.id, platform: user.platform, tokenExpiry: expires });
+        return user;
+    } catch (error) {
+        // client-oauth2 puts the token endpoint's answer on status/body — the only way to tell
+        // invalid_client (wrong credentials) from invalid_grant (refresh token revoked/expired).
+        console.error('[ServiceNow][refreshToken] failed', {
+            userId: user.id,
+            platform: user.platform,
+            hostname: user.hostname,
+            status: error?.status ?? error?.response?.status ?? null,
+            code: error?.code ?? null,
+            body: apiLog.truncate(error?.body ?? error?.response?.data),
+            message: error?.message || ''
+        });
+        // Another server instance (e.g. a parallel Lambda) may have refreshed with the same
+        // refresh token first and still be saving it. Give it a moment, and if the stored token
+        // is now fresh, use it instead of logging the agent out.
+        for (let attempt = 0; attempt < REFRESH_RELOAD_ATTEMPTS; attempt++) {
+            try {
+                const latest = await UserModel.findByPk(user.id);
+                if (latest?.accessToken && latest.accessToken !== user.accessToken && !isTokenExpiring(latest.tokenExpiry)) {
+                    console.log('[ServiceNow][refreshToken] using token refreshed by a concurrent request', { userId: user.id });
+                    return latest;
+                }
+            } catch (reloadError) {
+                console.error('[ServiceNow][refreshToken] failed to reload user:', reloadError.message);
+            }
+            if (attempt < REFRESH_RELOAD_ATTEMPTS - 1) {
+                await new Promise(resolve => setTimeout(resolve, REFRESH_RELOAD_DELAY_MS));
+            }
+        }
+        return null;
+    }
+}
+
+async function checkAndRefreshAccessToken(oauthApp, user) {
+    if (!user?.accessToken || !user?.refreshToken || !isTokenExpiring(user.tokenExpiry)) {
+        return user;
+    }
+    // Share one refresh between concurrent requests for the same user in this process.
+    const pending = refreshesInFlight.get(user.id);
+    if (pending) {
+        const refreshed = await pending;
+        return refreshed ? UserModel.findByPk(user.id) : null;
+    }
+    const refreshPromise = refreshUserToken(oauthApp, user);
+    refreshesInFlight.set(user.id, refreshPromise);
+    try {
+        return await refreshPromise;
+    } finally {
+        refreshesInFlight.delete(user.id);
+    }
+}
+
 async function getUserInfo({ authHeader, hostname, query, platform }) {
     // OAuth callback already provides `query` with rcAccountId — no framework change needed.
     const rcAccountId = query?.rcAccountId;
@@ -670,6 +770,9 @@ async function findContactWithName({ user, authHeader, name }) {
 // phoneNumber set to the CALL's number, not the contact's — so we read it from the CRM by id.
 async function appendContactNumberIfNew({ hostname, authHeader, contactTable, contactInfo, receivedNumber, logPrefix }) {
     if (!contactInfo?.id || !receivedNumber) return;
+    // Only real ServiceNow records (32-hex sys_id). The extension can pass placeholder ids such
+    // as 'createNewContact', which would just GET a nonexistent sys_user URL.
+    if (!/^[0-9a-f]{32}$/i.test(String(contactInfo.id))) return;
 
     // Here `contact` is only a scripted REST endpoint (api/now/contact), NOT a real Table-API
     // table — GET/PATCH on api/now/table/contact returns "Invalid table contact". Contacts in CSM
@@ -1602,6 +1705,7 @@ async function uploadToServiceNow(s3Url, hostname, accessToken, sys_id, fileName
 exports.getAuthType = getAuthType;
 exports.getBasicAuth = getBasicAuth;
 exports.getOauthInfo = getOauthInfo;
+exports.checkAndRefreshAccessToken = checkAndRefreshAccessToken;
 exports.getUserInfo = getUserInfo;
 exports.createCallLog = createCallLog;
 exports.updateCallLog = updateCallLog;
