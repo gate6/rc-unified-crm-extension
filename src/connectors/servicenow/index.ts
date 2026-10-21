@@ -479,6 +479,40 @@ function generateFormatsFromE164(e164Number) {
     return [e164Number, digits];
 }
 
+// User-configured "Phone number format alternatives" comma-separated formats
+// where each `*` or `#` is replaced, in order, by a digit of the national number.
+// e.g. "(***) ***-****" + "+16232011860" -> "(623) 201-1860". Invalid input yields [].
+function buildOverridingFormatNumbers(phoneNumber, overridingFormat) {
+    if (!overridingFormat || typeof overridingFormat !== 'string') {
+        return [];
+    }
+    // RingCentral's "+" can arrive URL-decoded as a leading space.
+    const numberFromRc = String(phoneNumber || '').replace(/^\s/, '+');
+    let phoneNumberObj;
+    try {
+        phoneNumberObj = parsePhoneNumber(numberFromRc);
+    } catch (err) {
+        return [];
+    }
+    if (!phoneNumberObj?.valid) {
+        return [];
+    }
+    const significant = phoneNumberObj.number.significant;
+    const formattedNumbers = [];
+    for (const rawFormat of overridingFormat.split(',')) {
+        const format = rawFormat.trim();
+        if (!format) {
+            continue;
+        }
+        let formattedNumber = format;
+        for (const numberBit of significant) {
+            formattedNumber = formattedNumber.replace(/[*#]/, numberBit);
+        }
+        formattedNumbers.push(formattedNumber);
+    }
+    return formattedNumbers;
+}
+
 function toDigits(value = '') {
     return String(value).replace(/\D/g, '');
 }
@@ -537,6 +571,18 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
         numberToQueryArray = [phoneNumber];
     } else {
         numberToQueryArray = generateFormatsFromE164(phoneNumber);
+        // Append the user's phone number format alternatives after the built-in variants: the
+        // extension's own setting (overridingFormat) plus the Format 1-3 fields in our manifest,
+        // since the extension doesn't show its format setting for ServiceNow.
+        const userFormats = ['serviceNowPhoneNumberFormat1', 'serviceNowPhoneNumberFormat2', 'serviceNowPhoneNumberFormat3']
+            .map(id => user?.userSettings?.[id]?.value)
+            .filter(value => typeof value === 'string' && value.trim());
+        const allFormats = [overridingFormat, ...userFormats].filter(Boolean).join(',');
+        for (const formattedNumber of buildOverridingFormatNumbers(phoneNumber, allFormats)) {
+            if (!numberToQueryArray.includes(formattedNumber)) {
+                numberToQueryArray.push(formattedNumber);
+            }
+        }
     }
 
     const userInfo = await getHostname(user.dataValues.hostname);
@@ -1718,4 +1764,5 @@ exports.createContact = createContact;
 exports.unAuthorize = unAuthorize;
 exports.upsertCallDisposition = upsertCallDisposition;
 exports.getLicenseStatus = getLicenseStatus
+exports.buildOverridingFormatNumbers = buildOverridingFormatNumbers;
 export { };
