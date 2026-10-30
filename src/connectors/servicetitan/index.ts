@@ -16,6 +16,7 @@ const { trackAnalytics } = require('../shared/analytics');
 const models = sequelize ? initModels(sequelize) : null;
 const licenseHelper = require('../shared/license');
 const apiLog = require('../shared/apiLogger');
+const ace = require('../shared/aceInsights');
 
 const serviceTitanApiClient = axios.create();
 
@@ -630,7 +631,7 @@ function sanitizeNoteText(text) {
     return s.replace(/\n{3,}/g, '\n\n').trim();
 }
 
-async function createCallLog({ user, contactInfo, callLog, note, aiNote, transcript, additionalSubmission }) {
+async function createCallLog({ user, contactInfo, callLog, note, aiNote, transcript, additionalSubmission, ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink }) {
     const licenseError = await validateLicenseOrFail(user);
     if (licenseError) return licenseError;
 
@@ -665,6 +666,16 @@ async function createCallLog({ user, contactInfo, callLog, note, aiNote, transcr
 
     if (aiNote && (user.userSettings?.addCallLogAiNote?.value ?? true)) {
         sections.push(`AI Note :\n${sanitizeNoteText(aiNote)}`);
+    }
+
+    // ACE insights (server-side logging) sit after the other sections as one marked block.
+    const aceBlock = ace.buildAceBlock({
+        user,
+        insights: ace.pickAceInsights({ ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink }),
+        clean: sanitizeNoteText
+    });
+    if (aceBlock) {
+        sections.push(aceBlock);
     }
 
     const optionalSections = sections.join("\n\n");
@@ -748,7 +759,7 @@ async function createCallLog({ user, contactInfo, callLog, note, aiNote, transcr
 }
 
 
-async function updateCallLog({ user, existingCallLog, recordingLink, note, aiNote, transcript, subject, duration: incomingDuration, startTime: incomingStartTime, result: incomingResult, additionalSubmission }) {
+async function updateCallLog({ user, existingCallLog, recordingLink, note, aiNote, transcript, subject, duration: incomingDuration, startTime: incomingStartTime, result: incomingResult, additionalSubmission, ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink }) {
     const licenseError = await validateLicenseOrFail(user);
     if (licenseError) return licenseError;
 
@@ -797,6 +808,10 @@ async function updateCallLog({ user, existingCallLog, recordingLink, note, aiNot
     if (targetLog) {
         body = targetLog.text || "";
     }
+    // Take the ACE block out before parsing: its transcript lines ("Agent: ...") and labels
+    // ("ACE Transcript:") would otherwise be read back as this log's own fields.
+    const { text: bodyWithoutAce, insights: previousAce } = ace.extractAceInsights(body);
+    body = bodyWithoutAce;
     let subjectToUse = "";
     if (body) {
         const normalized = body.replace(/\r\n/g, '\n');
@@ -859,6 +874,14 @@ async function updateCallLog({ user, existingCallLog, recordingLink, note, aiNot
     }
     if (effAiNote && (user.userSettings?.addCallLogAiNote?.value ?? true)) {
         sections.push(`AI Note :\n${sanitizeNoteText(effAiNote)}`);
+    }
+    const aceBlock = ace.buildAceBlock({
+        user,
+        insights: ace.mergeAceInsights(previousAce, ace.pickAceInsights({ ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink })),
+        clean: sanitizeNoteText
+    });
+    if (aceBlock) {
+        sections.push(aceBlock);
     }
 
     if (subject && (user.userSettings?.addCallLogSubject?.value ?? true)) {

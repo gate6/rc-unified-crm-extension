@@ -14,6 +14,7 @@ const AWS = require('aws-sdk');
 
 const licenseHelper = require('../shared/license');
 const apiLog = require('../shared/apiLogger');
+const ace = require('../shared/aceInsights');
 
 const MONDAY_API_URL = process.env.MONDAY_API_URL;
 const columnIdCache = new Map();
@@ -722,10 +723,14 @@ async function getPhoneColumnId({ accessToken, boardId, operation = 'getPhoneCol
 }
 
 function parseMondayCallLogBody(body = '') {
-  const normalized = body
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/?[^>]+(>|$)/g, '')
-    .trim()
+  // Take the ACE block out first: the regexes below are unanchored ("Transcript:", "Result:"),
+  // so ACE text ("ACE Transcript:", "Agent: ...") would otherwise be read as this log's fields.
+  const { text: normalized, insights: aceInsights } = ace.extractAceInsights(
+    body
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/?[^>]+(>|$)/g, '')
+      .trim()
+  )
 
   const subjectMatch = normalized.match(/Subject:\s*(.*?)(?:\n|$)/)
   let subject = subjectMatch ? subjectMatch[1].trim() : ''
@@ -778,8 +783,15 @@ function parseMondayCallLogBody(body = '') {
     rcUserName,
     rcPhoneNumber,
     contactNumber,
+    aceInsights,
     normalizedBody: normalized
   }
+}
+
+// Monday update bodies are HTML lines joined with <br>; the ACE block is built as plain text.
+function buildMondayAceSection(user, insights) {
+  const block = ace.buildAceBlock({ user, insights, clean: text => stripMarkdownBold(String(text)).replace(/\n+$/, '') })
+  return block ? block.replace(/\r?\n/g, '<br>') : ''
 }
 
 async function searchBoardByPhone({ accessToken, boardId, phoneColumnId, phone, operation = 'findContact' }) {
@@ -1210,7 +1222,7 @@ async function getMondayUserName(user) {
   return '';
 }
 
-async function createCallLog({ contactInfo, callLog, note, aiNote, transcript, accessToken, authHeader, user }) {
+async function createCallLog({ contactInfo, callLog, note, aiNote, transcript, accessToken, authHeader, user, ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink }) {
   apiLog.logStart('Monday', 'createCallLog', { contactId: contactInfo?.id, direction: callLog?.direction, duration: callLog?.duration, sessionId: callLog?.sessionId, hasRecording: !!callLog?.recording?.downloadUrl });
   const licenseError = await validateLicenseOrFail(user, 'createCallLog');
   if (licenseError) return licenseError;
@@ -1251,6 +1263,10 @@ async function createCallLog({ contactInfo, callLog, note, aiNote, transcript, a
   }
   if (transcript && (user.userSettings?.addCallLogTranscript?.value ?? true)) {
     sections.push(`Transcript:<br>${transcript.replace(/\r?\n/g, '<br>')}`)
+  }
+  const aceSection = buildMondayAceSection(user, ace.pickAceInsights({ ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink }))
+  if (aceSection) {
+    sections.push(aceSection)
   }
 
   const optionalSections = sections.join("<br><br>")
@@ -1389,7 +1405,7 @@ async function uploadCallRecording({ accessToken, user, itemId, recordingLink, o
   }
 }
 
-async function updateCallLog({ existingCallLog, recordingLink, recordingDownloadLink, note, aiNote, transcript, accessToken, authHeader, user, subject, duration, startTime, result }) {
+async function updateCallLog({ existingCallLog, recordingLink, recordingDownloadLink, note, aiNote, transcript, accessToken, authHeader, user, subject, duration, startTime, result, ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink }) {
   const licenseError = await validateLicenseOrFail(user, 'updateCallLog');
   if (licenseError) return licenseError;
 
@@ -1477,6 +1493,10 @@ async function updateCallLog({ existingCallLog, recordingLink, recordingDownload
   }
   if (effectiveTranscript && (user.userSettings?.addCallLogTranscript?.value ?? true)) {
     sections.push(`Transcript:<br>${effectiveTranscript.replace(/\r?\n/g, '<br>')}`)
+  }
+  const aceSection = buildMondayAceSection(user, ace.mergeAceInsights(parsed.aceInsights, ace.pickAceInsights({ ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink })))
+  if (aceSection) {
+    sections.push(aceSection)
   }
 
   let startTimeToUse = parsed.startTime
