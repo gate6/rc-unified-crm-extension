@@ -1145,11 +1145,53 @@ async function upsertCallDisposition({ existingCallLog }) {
 
 /* ---------------- USER LIST ---------------- */
 
-async function getUserList() {
-  return {
-    successful: true,
-    userList: []
-  };
+// Admin "User mapping": the agency's active staff (My Agency → Staff Members), from
+// GET /v1/api/employees, which carries email so core can auto-match RingCentral users by email.
+// Core stores the result in adminConfigs.userMappings and iterates the return value, so it must
+// be an array (also on failure). If the employees call fails, fall back to the producer list
+// (id + name only), whose IDs are the same employee IDs.
+async function getUserList({ user }) {
+  apiLog.logStart('AgencyZoom', 'getUserList', {});
+  let auth;
+  try {
+    auth = await getRefreshedAuthToken(user);
+  } catch (error) {
+    console.error('[AgencyZoom] Failed to fetch user list:', error.message);
+    return [];
+  }
+  const headers = { Authorization: `Bearer ${auth}`, Accept: 'application/json' };
+
+  const employeesUrl = `${AZ_BASE_URL}/employees`;
+  try {
+    const res = await agencyZoomApiClient.get(employeesUrl, { headers, _operation: 'getUserList' });
+    const employees = Array.isArray(res.data) ? res.data : (res.data?.employees || res.data?.data || []);
+    const userList = employees
+      .filter(e => e.isActive !== false)
+      .map(e => ({
+        id: e.id,
+        name: e.name || [e.firstname, e.lastname].filter(Boolean).join(' ') || e.email || String(e.id),
+        email: e.email || ''
+      }));
+    apiLog.logSuccess('AgencyZoom', 'getUserList', { count: userList.length, apiEndpoint: employeesUrl });
+    return userList;
+  } catch (error) {
+    console.warn('[AgencyZoom] employees list failed, falling back to producers:', error?.response?.data || error.message);
+  }
+
+  const producersUrl = `${AZ_BASE_URL}/text-thread/producer`;
+  try {
+    const res = await agencyZoomApiClient.get(producersUrl, { headers, _operation: 'getUserList' });
+    const producers = res.data?.producers || [];
+    // This list also carries an "All" entry (the text-thread "all producers" filter); it is not a user.
+    const userList = producers
+      .filter(p => String(p.name ?? '').trim().toLowerCase() !== 'all')
+      .map(p => ({ id: p.id, name: p.name || String(p.id), email: '' }));
+    apiLog.logSuccess('AgencyZoom', 'getUserList', { count: userList.length, apiEndpoint: producersUrl });
+    return userList;
+  } catch (error) {
+    console.error('[AgencyZoom] Failed to fetch user list:', error?.response?.data || error.message);
+    return [];
+  }
 }
 
 /* ---------------- LOG FORMAT ---------------- */

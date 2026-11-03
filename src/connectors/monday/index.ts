@@ -2009,10 +2009,28 @@ async function updateMessageLog({ user, contactInfo, existingMessageLog, message
   }
 }
 
-async function getUserList() {
-  return {
-    successful: true,
-    userList: []
+// Admin "User mapping": the account's active monday users (guests excluded), matched by core to
+// RingCentral extensions by email or name. Core stores the result in adminConfigs.userMappings.
+// Core iterates the return value, so it must be an array (also on failure).
+async function getUserList({ user, authHeader }) {
+  apiLog.logStart('Monday', 'getUserList', {})
+  try {
+    const accessToken = authHeader?.replace('Bearer ', '') || user?.accessToken
+    let res = await mondayRequest(accessToken, 'query { users(kind: non_guests, limit: 1000) { id name email enabled } }', {}, { operation: 'getUserList' })
+    if (res?.errors?.length) {
+      // Retry with the plainest form of the query in case an argument/field isn't accepted.
+      console.warn('[Monday] getUserList full query failed, retrying plain query:', JSON.stringify(res.errors))
+      res = await mondayRequest(accessToken, 'query { users { id name email } }', {}, { operation: 'getUserList' })
+    }
+    assertNoGraphqlErrors(res, 'getUserList')
+    const userList = (res?.data?.users || [])
+      .filter(u => u.enabled !== false)
+      .map(u => ({ id: u.id, name: u.name || u.email || String(u.id), email: u.email || '' }))
+    apiLog.logSuccess('Monday', 'getUserList', { count: userList.length })
+    return userList
+  } catch (error) {
+    console.error('[Monday] Failed to fetch user list:', error?.response?.data || error.message)
+    return []
   }
 }
 

@@ -428,6 +428,31 @@ async function getUserInfo({ authHeader, hostname, query, platform }) {
     }
 }
 
+// Admin "User mapping": the active ServiceNow users (sys_user), matched by core to RingCentral
+// extensions by email or name. Core stores the result in adminConfigs.userMappings.
+async function getUserList({ user, authHeader }) {
+    apiLog.logStart('ServiceNow', 'getUserList', {});
+    const getUserListUrl = `https://${user.hostname}/api/now/table/sys_user?sysparm_query=active=true^ORDERBYname&sysparm_fields=sys_id,name,first_name,last_name,user_name,email&sysparm_limit=1000`;
+    try {
+        const response = await serviceNowApiClient.get(
+            getUserListUrl,
+            { headers: { Authorization: authHeader }, _operation: 'getUserList' }
+        );
+        const userList = (response.data?.result || []).map(u => ({
+            id: u.sys_id,
+            // Some accounts (integration/system users) have no display name; fall back to the
+            // login name or email so the mapping row is never blank.
+            name: u.name || [u.first_name, u.last_name].filter(Boolean).join(' ') || u.user_name || u.email || u.sys_id,
+            email: u.email || ''
+        }));
+        apiLog.logSuccess('ServiceNow', 'getUserList', { count: userList.length, apiEndpoint: getUserListUrl });
+        return userList;
+    } catch (error) {
+        console.error('[ServiceNow] Failed to fetch user list:', error?.response?.data || error.message);
+        return [];
+    }
+}
+
 async function unAuthorize({ user }) {
     // -----------------------------------------------------------------
     // ---TODO.2: Implement token revocation if CRM platform requires---
@@ -1753,6 +1778,7 @@ exports.getBasicAuth = getBasicAuth;
 exports.getOauthInfo = getOauthInfo;
 exports.checkAndRefreshAccessToken = checkAndRefreshAccessToken;
 exports.getUserInfo = getUserInfo;
+exports.getUserList = getUserList;
 exports.createCallLog = createCallLog;
 exports.updateCallLog = updateCallLog;
 exports.getCallLog = getCallLog;
