@@ -23,6 +23,7 @@ const crypto = require('crypto');
 const apiLog = require('../shared/apiLogger');
 const { trackAnalytics } = require('../shared/analytics');
 const phoneWriteback = require('../shared/phoneWriteback');
+const userMapping = require('../shared/userMapping');
 const serviceNowApiClient = axios.create();
 
 function stringifyForLog(value, maxLength = 1200) {
@@ -428,28 +429,49 @@ async function getUserInfo({ authHeader, hostname, query, platform }) {
     }
 }
 
+const USER_LIST_PAGE_SIZE = 1000;
+// Safety cap so a misbehaving instance can't loop forever (50 pages = 50,000 users).
+const USER_LIST_MAX_PAGES = 50;
+
 // Admin "User mapping": the active ServiceNow users (sys_user), matched by core to RingCentral
 // extensions by email or name. Core stores the result in adminConfigs.userMappings.
+// Pages through all users. When the company looks up callers in sys_user (contactTable = 'user'),
+// that table also holds every caller, so only agents (users with the itil role) are listed.
 async function getUserList({ user, authHeader }) {
     apiLog.logStart('ServiceNow', 'getUserList', {});
-    const getUserListUrl = `https://${user.hostname}/api/now/table/sys_user?sysparm_query=active=true^ORDERBYname&sysparm_fields=sys_id,name,first_name,last_name,user_name,email&sysparm_limit=1000`;
+    let agentsOnly = false;
     try {
-        const response = await serviceNowApiClient.get(
-            getUserListUrl,
-            { headers: { Authorization: authHeader }, _operation: 'getUserList' }
-        );
-        const userList = (response.data?.result || []).map(u => ({
+        const companyData = await findCompany({ rcAccountId: user.rcAccountId, hostname: user.hostname });
+        agentsOnly = companyData?.contactTable?.trim().toLowerCase() == 'user';
+    } catch (error) {
+        console.warn('[ServiceNow] getUserList could not read company settings:', error.message);
+    }
+    // Sorting by sys_id after name keeps paging stable when two users share a name.
+    const query = agentsOnly ? 'active=true^roles=itil^ORDERBYname^ORDERBYsys_id' : 'active=true^ORDERBYname^ORDERBYsys_id';
+    const baseUrl = `https://${user.hostname}/api/now/table/sys_user?sysparm_query=${query}&sysparm_fields=sys_id,name,first_name,last_name,user_name,email&sysparm_limit=${USER_LIST_PAGE_SIZE}`;
+    try {
+        const users = [];
+        for (let page = 0; page < USER_LIST_MAX_PAGES; page++) {
+            const response = await serviceNowApiClient.get(
+                `${baseUrl}&sysparm_offset=${page * USER_LIST_PAGE_SIZE}`,
+                { headers: { Authorization: authHeader }, _operation: 'getUserList' }
+            );
+            const pageUsers = response.data?.result || [];
+            users.push(...pageUsers);
+            if (pageUsers.length < USER_LIST_PAGE_SIZE) break;
+        }
+        const userList = users.map(u => ({
             id: u.sys_id,
             // Some accounts (integration/system users) have no display name; fall back to the
             // login name or email so the mapping row is never blank.
             name: u.name || [u.first_name, u.last_name].filter(Boolean).join(' ') || u.user_name || u.email || u.sys_id,
             email: u.email || ''
         }));
-        apiLog.logSuccess('ServiceNow', 'getUserList', { count: userList.length, apiEndpoint: getUserListUrl });
+        apiLog.logSuccess('ServiceNow', 'getUserList', { count: userList.length, agentsOnly, apiEndpoint: baseUrl });
         return userList;
     } catch (error) {
         console.error('[ServiceNow] Failed to fetch user list:', error?.response?.data || error.message);
-        return [];
+        throw userMapping.userListError('ServiceNow', error);
     }
 }
 
@@ -874,7 +896,7 @@ async function appendContactNumberIfNew({ hostname, authHeader, contactTable, co
     }
 }
 
-async function createCallLog({ user, contactInfo, authHeader, callLog, note, additionalSubmission, aiNote, transcript }) {
+async function createCallLog({ user, contactInfo, authHeader, callLog, note, additionalSubmission, aiNote, transcript, hashedAccountId }) {
     // ------------------------------------
     // ---TODO.4: Implement call logging---
     // ------------------------------------
@@ -996,7 +1018,10 @@ async function createCallLog({ user, contactInfo, authHeader, callLog, note, add
     postBody.u_call_duration = formatDuration(callLog.duration);
     postBody.u_call_result = callLog.result;
 
-    postBody.assigned_to = caller_id.data.result.id;
+    // Logged on behalf of an agent (server-side logging / admin-assigned): use the CRM user the
+    // admin mapped to that agent. Otherwise the connected user owns the interaction.
+    const assignedCrmUserId = await userMapping.getAssignedCrmUserId({ additionalSubmission, hashedAccountId });
+    postBody.assigned_to = assignedCrmUserId || caller_id.data.result.id;
 
     console.log("additionalSubmission", additionalSubmission)
 
@@ -1386,7 +1411,7 @@ async function updateCallLog({ user, existingCallLog, authHeader, recordingLink,
     };
 }
 
-async function createMessageLog({ user, contactInfo, authHeader, message, additionalSubmission, recordingLink, faxDocLink }) { // contactNumber is now ContactInfo.phoneNumber
+async function createMessageLog({ user, contactInfo, authHeader, message, additionalSubmission, recordingLink, faxDocLink, hashedAccountId }) { // contactNumber is now ContactInfo.phoneNumber
     // ---------------------------------------
     // ---TODO.7: Implement message logging---
     // ---------------------------------------
@@ -1435,7 +1460,8 @@ async function createMessageLog({ user, contactInfo, authHeader, message, additi
     const postBody = {
         short_description: `[${messageType}] ${message.direction} ${messageType} - ${contactInfo.name}`,
         work_notes: workNotes,
-        assigned_to: caller_id.data.result.id,
+        // Mapped CRM user when logged on behalf of an agent; otherwise the connected user.
+        assigned_to: (await userMapping.getAssignedCrmUserId({ additionalSubmission, hashedAccountId })) || caller_id.data.result.id,
         opened_for: contactInfo.id
     };
 

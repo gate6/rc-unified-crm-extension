@@ -6,6 +6,7 @@ const { encode, decoded } = require("@app-connect/core/lib/encode");
 const { parsePhoneNumber } = require("awesome-phonenumber");
 const { UserModel } = require('@app-connect/core/models/userModel');
 const phoneWriteback = require('../shared/phoneWriteback');
+const userMapping = require('../shared/userMapping');
 const { CallLogModel } = require('@app-connect/core/models/callLogModel');
 const { sequelize } = require('../servicenow-models/sequelize');
 const { initModels } = require('../servicenow-models/init-models');
@@ -101,7 +102,7 @@ function looksLikeFullNumber(value) {
 // ServiceTitan-style layout — header lines, a blank line, optional sections (each separated
 // by a blank line), a blank line, then the start/end time footer. Every optional/field entry
 // respects the matching user setting (defaulting on when the setting is absent).
-function composeCallLogNote({ user, logId, subject, direction, result, duration, callSessionId, rcUserName, rcPhone, contactPhone, note, recording, transcript, aiNote, startTimeText, endTimeText }) {
+function composeCallLogNote({ user, logId, subject, direction, result, duration, callSessionId, rcUserName, assignedAgent = '', rcPhone, contactPhone, note, recording, transcript, aiNote, startTimeText, endTimeText }) {
   const headerLines = [];
   if (subject) headerLines.push(`Subject: ${subject}`);
   if (direction) headerLines.push(`Direction: ${direction}`);
@@ -109,6 +110,9 @@ function composeCallLogNote({ user, logId, subject, direction, result, duration,
   if (duration && (user.userSettings?.addCallLogDuration?.value ?? true)) headerLines.push(`Duration: ${duration} sec`);
   if (callSessionId && (user.userSettings?.addCallSessionId?.value ?? true)) headerLines.push(`Call Session ID: ${callSessionId}`);
   if (rcUserName && (user.userSettings?.addRingCentralUserName?.value ?? true)) headerLines.push(`RingCentral Username: ${rcUserName}`);
+  // The agent a log was made on behalf of (from the admin's user mapping). AgencyZoom's notes API
+  // takes only the note text, so the author can't be set; the agent is named here instead.
+  if (assignedAgent) headerLines.push(`Assigned Agent: ${assignedAgent}`);
   if (rcPhone && looksLikeFullNumber(rcPhone) && (user.userSettings?.addRingCentralNumber?.value ?? true)) headerLines.push(`RingCentral Phone Number: ${rcPhone}`);
   if (contactPhone && looksLikeFullNumber(contactPhone) && (user.userSettings?.addCallLogContactNumber?.value ?? true)) headerLines.push(`Contact Number: ${contactPhone}`);
 
@@ -639,7 +643,27 @@ async function createContact({ user, phoneNumber, newContactName }) {
 
 /* ---------------- CREATE CALL LOG ---------------- */
 
-async function createCallLog({ user, contactInfo, callLog, note, aiNote, transcript, additionalSubmission }) {
+// Name for the "Assigned Agent:" line when a log is made on behalf of an agent (server-side logging
+// / admin-assigned): the AgencyZoom staff member the admin mapped to that agent. Returns '' when the
+// log isn't assigned or the agent has no mapping. Never throws.
+async function getAssignedAgentName({ auth, additionalSubmission, hashedAccountId }) {
+  const crmUserId = await userMapping.getAssignedCrmUserId({ additionalSubmission, hashedAccountId });
+  if (!crmUserId) return '';
+  try {
+    const res = await agencyZoomApiClient.get(`${AZ_BASE_URL}/employees`, {
+      headers: { Authorization: `Bearer ${auth}`, Accept: 'application/json' },
+      _operation: 'getAssignedAgentName'
+    });
+    const employee = Array.isArray(res.data) ? res.data.find(e => String(e.id) === String(crmUserId)) : null;
+    const name = employee ? [employee.firstname, employee.lastname].filter(Boolean).join(' ').trim() : '';
+    if (name) return name;
+  } catch (error) {
+    console.warn('[AgencyZoom] Failed to read assigned agent name:', error.message);
+  }
+  return `AgencyZoom user ${crmUserId}`;
+}
+
+async function createCallLog({ user, contactInfo, callLog, note, aiNote, transcript, additionalSubmission, hashedAccountId }) {
   const licenseError = await validateLicenseOrFail(user);
   if (licenseError) return licenseError;
 
@@ -682,6 +706,7 @@ async function createCallLog({ user, contactInfo, callLog, note, aiNote, transcr
     duration: callLog?.duration,
     callSessionId: callLog?.sessionId,
     rcUserName: additionalSubmission?.rcUserName,
+    assignedAgent: await getAssignedAgentName({ auth, additionalSubmission, hashedAccountId }),
     rcPhone,
     contactPhone,
     note,
@@ -764,6 +789,7 @@ async function updateCallLog({ user, existingCallLog, subject, startTime, durati
   const oldDuration = normalized.match(/^\s*Duration:\s*(.*)$/m)?.[1]?.replace(/\s*sec$/i, '').trim() || "";
   const oldCallSessionId = normalized.match(/^\s*Call Session ID:\s*(.*)$/m)?.[1]?.trim() || "";
   const oldRcUserName = normalized.match(/^\s*RingCentral Username:\s*(.*)$/m)?.[1]?.trim() || "";
+  const oldAssignedAgent = normalized.match(/^\s*Assigned Agent:\s*(.*)$/m)?.[1]?.trim() || "";
   const oldRcPhone = normalized.match(/^\s*RingCentral Phone Number:\s*(.*)$/m)?.[1]?.trim() || "";
   const oldContactPhone = normalized.match(/^\s*Contact Number:\s*(.*)$/m)?.[1]?.trim() || "";
   const oldNote = normalized.match(/Agent Notes:\s*([\s\S]*?)(?:\n\s*[A-Z][^\n]*:|$)/)?.[1]?.trim() || "";
@@ -814,6 +840,7 @@ async function updateCallLog({ user, existingCallLog, subject, startTime, durati
     duration: resolvedDuration,
     callSessionId: oldCallSessionId,
     rcUserName: oldRcUserName,
+    assignedAgent: oldAssignedAgent,
     rcPhone: oldRcPhone,
     contactPhone: oldContactPhone,
     note: effNote,
@@ -945,7 +972,7 @@ async function getCallLog({ user, callLogId }) {
 
 /* ---------------- MESSAGE LOG ---------------- */
 
-async function createMessageLog({ user, contactInfo, message, recordingLink, faxDocLink }) {
+async function createMessageLog({ user, contactInfo, message, recordingLink, faxDocLink, additionalSubmission, hashedAccountId }) {
   const licenseError = await validateLicenseOrFail(user);
   if (licenseError) return licenseError;
 
@@ -995,12 +1022,16 @@ async function createMessageLog({ user, contactInfo, message, recordingLink, fax
       break;
   }
 
+  // Logged on behalf of an agent: name the mapped AgencyZoom staff member (see composeCallLogNote).
+  const assignedAgent = await getAssignedAgentName({ auth, additionalSubmission, hashedAccountId });
+  const assignedAgentLine = assignedAgent ? `Assigned Agent: ${assignedAgent}\n` : "";
+
   const noteBody = `
 [RingCentral Message Log]
 RC_LOG_ID: ${logId}
 
 Subject: ${subject}
-
+${assignedAgentLine}
 Conversation:
 ${description}
 `;
@@ -1109,11 +1140,15 @@ async function updateMessageLog({ user, contactInfo, existingMessageLog, message
 
   const updatedConversation = `${conversation}\n${newLine}`;
 
+  // Keep the agent the thread was assigned to when it was created.
+  const assignedAgent = matchedNote?.body?.match(/^\s*Assigned Agent:\s*(.*)$/m)?.[1]?.trim() || "";
+  const assignedAgentLine = assignedAgent ? `Assigned Agent: ${assignedAgent}\n\n` : "";
+
   const noteBody = `
 [RingCentral Message Log]
 RC_LOG_ID: ${logId}
 
-Conversation:
+${assignedAgentLine}Conversation:
 ${updatedConversation}
 `;
 
@@ -1157,25 +1192,30 @@ async function getUserList({ user }) {
     auth = await getRefreshedAuthToken(user);
   } catch (error) {
     console.error('[AgencyZoom] Failed to fetch user list:', error.message);
-    return [];
+    throw userMapping.userListError('AgencyZoom', error);
   }
   const headers = { Authorization: `Bearer ${auth}`, Accept: 'application/json' };
 
   const employeesUrl = `${AZ_BASE_URL}/employees`;
   try {
     const res = await agencyZoomApiClient.get(employeesUrl, { headers, _operation: 'getUserList' });
-    const employees = Array.isArray(res.data) ? res.data : (res.data?.employees || res.data?.data || []);
-    const userList = employees
+    // Per the AgencyZoom API spec (getEmployees) and live testing, the response is a plain array
+    // of Employee { id, firstname, lastname, email, isActive, ... }.
+    if (!Array.isArray(res.data)) {
+      throw new Error(`Unexpected employees response: ${typeof res.data}`);
+    }
+    const userList = res.data
       .filter(e => e.isActive !== false)
       .map(e => ({
         id: e.id,
-        name: e.name || [e.firstname, e.lastname].filter(Boolean).join(' ') || e.email || String(e.id),
+        name: [e.firstname, e.lastname].filter(Boolean).join(' ') || e.email || String(e.id),
         email: e.email || ''
       }));
     apiLog.logSuccess('AgencyZoom', 'getUserList', { count: userList.length, apiEndpoint: employeesUrl });
     return userList;
   } catch (error) {
-    console.warn('[AgencyZoom] employees list failed, falling back to producers:', error?.response?.data || error.message);
+    // The producer list has no email, so core can only auto-match these users by name.
+    console.warn('[AgencyZoom] employees list failed, falling back to producers (no emails, name matching only):', error?.response?.data || error.message);
   }
 
   const producersUrl = `${AZ_BASE_URL}/text-thread/producer`;
@@ -1186,11 +1226,11 @@ async function getUserList({ user }) {
     const userList = producers
       .filter(p => String(p.name ?? '').trim().toLowerCase() !== 'all')
       .map(p => ({ id: p.id, name: p.name || String(p.id), email: '' }));
-    apiLog.logSuccess('AgencyZoom', 'getUserList', { count: userList.length, apiEndpoint: producersUrl });
+    apiLog.logSuccess('AgencyZoom', 'getUserList', { count: userList.length, fallback: 'producers', apiEndpoint: producersUrl });
     return userList;
   } catch (error) {
     console.error('[AgencyZoom] Failed to fetch user list:', error?.response?.data || error.message);
-    return [];
+    throw userMapping.userListError('AgencyZoom', error);
   }
 }
 
