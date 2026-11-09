@@ -25,16 +25,17 @@ jest.mock('@app-connect/core/models/adminConfigModel', () => ({
     }
 }));
 
-jest.mock('@app-connect/core/models/accountDataModel', () => ({
-    AccountDataModel: {
-        findByPk: jest.fn().mockResolvedValue(null),
-        upsert: jest.fn().mockResolvedValue({})
-    },
-    getOrRefreshAccountData: jest.fn().mockImplementation(async ({ fetchFn }) => {
-        if (fetchFn) {
-            return await fetchFn();
+jest.mock('@app-connect/core/lib/accountData', () => ({
+    getAccountData: jest.fn().mockImplementation(async ({ dataKey }) => {
+        if (dataKey === 'bullhornData') {
+            return {
+                commentActionList: [{ const: 'Call', title: 'Call' }, { const: 'Email', title: 'Email' }],
+                leadStatuses: [{ const: 'Active', title: 'Active' }],
+                candidateStatuses: [{ const: 'Active', title: 'Active' }],
+                contactStatuses: [{ const: 'Active', title: 'Active' }]
+            };
         }
-        return ['Call', 'Email', 'Meeting', 'Note'];
+        return {};
     })
 }));
 
@@ -52,7 +53,7 @@ jest.mock('@app-connect/core/models/dynamo/lockSchema', () => ({
 
 const { UserModel } = require('@app-connect/core/models/userModel');
 const { AdminConfigModel } = require('@app-connect/core/models/adminConfigModel');
-const { getOrRefreshAccountData } = require('@app-connect/core/models/accountDataModel');
+const { getAccountData } = require('@app-connect/core/lib/accountData');
 const { encode, decoded } = require('@app-connect/core/lib/encode');
 const { Lock } = require('@app-connect/core/models/dynamo/lockSchema');
 
@@ -89,6 +90,17 @@ describe('Bullhorn Connector', () => {
                 tokenUrl: 'https://auth.bullhornstaffing.com/oauth/token'
             }
         });
+        getAccountData.mockImplementation(async ({ dataKey }) => {
+            if (dataKey === 'bullhornData') {
+                return {
+                    commentActionList: [{ const: 'Call', title: 'Call' }, { const: 'Email', title: 'Email' }],
+                    leadStatuses: [{ const: 'Active', title: 'Active' }],
+                    candidateStatuses: [{ const: 'Active', title: 'Active' }],
+                    contactStatuses: [{ const: 'Active', title: 'Active' }]
+                };
+            }
+            return {};
+        });
     });
 
     afterEach(() => {
@@ -107,6 +119,106 @@ describe('Bullhorn Connector', () => {
         it('should return HTML format type', () => {
             const result = bullhorn.getLogFormatType();
             expect(result).toBe('text/html');
+        });
+    });
+
+    describe('accountData registry', () => {
+        it('registers one Bullhorn account data key with all four properties', async () => {
+            nock(restUrl.slice(0, -1))
+                .get('/settings/commentActionList')
+                .reply(200, { commentActionList: ['Call', 'Email'] });
+            nock(restUrl.slice(0, -1))
+                .get('/meta/Lead')
+                .query({ fields: 'status' })
+                .reply(200, { fields: [{ name: 'status', options: [{ value: 'New', label: 'New lead' }] }] });
+            nock(restUrl.slice(0, -1))
+                .get('/meta/Candidate')
+                .query({ fields: 'status' })
+                .reply(200, { fields: [{ name: 'status', options: [{ value: 'Active', label: 'Active candidate' }] }] });
+            nock(restUrl.slice(0, -1))
+                .get('/meta/ClientContact')
+                .query({ fields: 'status' })
+                .reply(200, { fields: [{ name: 'status', options: [{ value: 'Approved', label: 'Approved contact' }] }] });
+
+            expect(Object.keys(bullhorn.accountData)).toEqual(['bullhornData']);
+            await expect(bullhorn.accountData.bullhornData.fetch({ user: mockUser })).resolves.toEqual({
+                commentActionList: [
+                    { const: 'Call', title: 'Call' },
+                    { const: 'Email', title: 'Email' }
+                ],
+                leadStatuses: [{ const: 'New', title: 'New lead' }],
+                candidateStatuses: [{ const: 'Active', title: 'Active candidate' }],
+                contactStatuses: [{ const: 'Approved', title: 'Approved contact' }]
+            });
+        });
+
+        it('refreshes the Bullhorn session before retrying an account data request', async () => {
+            nock(restUrl.slice(0, -1))
+                .get('/settings/commentActionList')
+                .reply(401, { error: 'Unauthorized' });
+            nock(loginUrl)
+                .post('/login')
+                .query(true)
+                .reply(200, { BhRestToken: 'new-bh-rest-token', restUrl });
+            nock(restUrl.slice(0, -1))
+                .get('/settings/commentActionList')
+                .matchHeader('BhRestToken', 'new-bh-rest-token')
+                .reply(200, { commentActionList: ['Call'] });
+            nock(restUrl.slice(0, -1)).get('/meta/Lead').query(true).reply(200, { fields: [] });
+            nock(restUrl.slice(0, -1)).get('/meta/Candidate').query(true).reply(200, { fields: [] });
+            nock(restUrl.slice(0, -1)).get('/meta/ClientContact').query(true).reply(200, { fields: [] });
+
+            await expect(bullhorn.accountData.bullhornData.fetch({ user: mockUser })).resolves.toEqual({
+                commentActionList: [{ const: 'Call', title: 'Call' }],
+                leadStatuses: [],
+                candidateStatuses: [],
+                contactStatuses: []
+            });
+            expect(mockUser.save).toHaveBeenCalled();
+        });
+
+        it('keeps the original auth error when the refreshed session cannot be saved', async () => {
+            mockUser.save.mockRejectedValue(new Error('DB unavailable'));
+            nock(restUrl.slice(0, -1)).get('/settings/commentActionList').reply(401, { error: 'Unauthorized' });
+            nock(restUrl.slice(0, -1)).get('/meta/Lead').query(true).reply(401, { error: 'Unauthorized' });
+            nock(restUrl.slice(0, -1)).get('/meta/Candidate').query(true).reply(401, { error: 'Unauthorized' });
+            nock(restUrl.slice(0, -1)).get('/meta/ClientContact').query(true).reply(401, { error: 'Unauthorized' });
+            nock(loginUrl)
+                .post('/login')
+                .query(true)
+                .times(4)
+                .reply(200, { BhRestToken: 'new-bh-rest-token', restUrl });
+
+            await expect(bullhorn.accountData.bullhornData.fetch({ user: mockUser }))
+                .rejects.toMatchObject({ response: { status: 401 } });
+        });
+
+        it('returns the successful account data fields when one request is forbidden', async () => {
+            nock(restUrl.slice(0, -1))
+                .get('/settings/commentActionList')
+                .reply(403, { error: 'Forbidden' });
+            nock(restUrl.slice(0, -1)).get('/meta/Lead').query(true).reply(200, {
+                fields: [{ name: 'status', options: [{ value: 'New', label: 'New lead' }] }]
+            });
+            nock(restUrl.slice(0, -1)).get('/meta/Candidate').query(true).reply(200, { fields: [] });
+            nock(restUrl.slice(0, -1)).get('/meta/ClientContact').query(true).reply(200, { fields: [] });
+
+            await expect(bullhorn.accountData.bullhornData.fetch({ user: mockUser })).resolves.toEqual({
+                leadStatuses: [{ const: 'New', title: 'New lead' }],
+                candidateStatuses: [],
+                contactStatuses: []
+            });
+            expect(mockUser.save).not.toHaveBeenCalled();
+        });
+
+        it('rejects when every account data request fails', async () => {
+            nock(restUrl.slice(0, -1)).get('/settings/commentActionList').reply(403, { error: 'Forbidden' });
+            nock(restUrl.slice(0, -1)).get('/meta/Lead').query(true).reply(403, { error: 'Forbidden' });
+            nock(restUrl.slice(0, -1)).get('/meta/Candidate').query(true).reply(403, { error: 'Forbidden' });
+            nock(restUrl.slice(0, -1)).get('/meta/ClientContact').query(true).reply(403, { error: 'Forbidden' });
+
+            await expect(bullhorn.accountData.bullhornData.fetch({ user: mockUser }))
+                .rejects.toMatchObject({ response: { status: 403 } });
         });
     });
 
@@ -152,6 +264,11 @@ describe('Bullhorn Connector', () => {
                     }]
                 }, mockBullhornRateLimitHeaders);
 
+            nock(restUrl.slice(0, -1))
+                .get('/entitlements/Note')
+                .matchHeader('BhRestToken', bhRestToken)
+                .reply(200, ['READ', 'UPDATE_OWN_RECORD']);
+
             const result = await bullhorn.getUserInfo({
                 authHeader,
                 tokenUrl,
@@ -163,6 +280,113 @@ describe('Bullhorn Connector', () => {
             expect(result.platformUserInfo.id).toBe('456-bullhorn');
             expect(result.platformUserInfo.name).toBe('Test User');
             expect(result.returnMessage.messageType).toBe('success');
+        });
+
+        it('marks one-time call logging for enablement when Note update entitlements are missing', async () => {
+            nock(apiUrl)
+                .post('/login')
+                .query(true)
+                .reply(200, {
+                    BhRestToken: bhRestToken,
+                    restUrl
+                });
+
+            nock(restUrl.slice(0, -1))
+                .get(/query\/CorporateUser/)
+                .query(true)
+                .reply(200, {
+                    data: [{
+                        id: 123,
+                        name: 'Test User',
+                        masterUserID: 456,
+                        timeZoneOffsetEST: -300
+                    }]
+                });
+
+            nock(restUrl.slice(0, -1))
+                .get('/entitlements/Note')
+                .matchHeader('BhRestToken', bhRestToken)
+                .reply(200, ['CREATE', 'READ', 'READ_OWN_RECORD']);
+
+            const result = await bullhorn.getUserInfo({
+                authHeader,
+                tokenUrl,
+                apiUrl,
+                username: 'testuser'
+            });
+
+            expect(result.successful).toBe(true);
+            expect(result.platformUserInfo.platformAdditionalInfo.enableOneTimeLogAfterBullhornLogin).toBe(true);
+            expect(result.returnMessage).toMatchObject({
+                messageType: 'success',
+                message: expect.stringContaining('One-time call logging was enabled')
+            });
+        });
+
+        describe('Note entitlements response handling', () => {
+            function mockLoginAndCorporateUser() {
+                nock(apiUrl)
+                    .post('/login')
+                    .query(true)
+                    .reply(200, {
+                        BhRestToken: bhRestToken,
+                        restUrl
+                    });
+                nock(restUrl.slice(0, -1))
+                    .get(/query\/CorporateUser/)
+                    .query(true)
+                    .reply(200, {
+                        data: [{
+                            id: 123,
+                            name: 'Test User',
+                            masterUserID: 456,
+                            timeZoneOffsetEST: -300
+                        }]
+                    });
+            }
+
+            it('reads entitlements wrapped in a data property', async () => {
+                mockLoginAndCorporateUser();
+                nock(restUrl.slice(0, -1))
+                    .get('/entitlements/Note')
+                    .reply(200, { data: ['READ', 'UPDATE'] });
+
+                const result = await bullhorn.getUserInfo({ authHeader, tokenUrl, apiUrl, username: 'testuser' });
+
+                expect(result.successful).toBe(true);
+                expect(result.platformUserInfo.platformAdditionalInfo.enableOneTimeLogAfterBullhornLogin).toBeUndefined();
+                expect(result.returnMessage).toEqual({
+                    messageType: 'success',
+                    message: 'Connected to Bullhorn.',
+                    ttl: 1000
+                });
+            });
+
+            it('does not enable one-time call logging when the entitlements response has an unexpected shape', async () => {
+                mockLoginAndCorporateUser();
+                nock(restUrl.slice(0, -1))
+                    .get('/entitlements/Note')
+                    .reply(200, { entitlements: 'UPDATE' });
+
+                const result = await bullhorn.getUserInfo({ authHeader, tokenUrl, apiUrl, username: 'testuser' });
+
+                expect(result.successful).toBe(true);
+                expect(result.platformUserInfo.platformAdditionalInfo.enableOneTimeLogAfterBullhornLogin).toBeUndefined();
+                expect(result.returnMessage.message).toBe('Connected to Bullhorn.');
+            });
+
+            it('still connects when the entitlements request fails', async () => {
+                mockLoginAndCorporateUser();
+                nock(restUrl.slice(0, -1))
+                    .get('/entitlements/Note')
+                    .reply(500, { errorMessage: 'Internal error' });
+
+                const result = await bullhorn.getUserInfo({ authHeader, tokenUrl, apiUrl, username: 'testuser' });
+
+                expect(result.successful).toBe(true);
+                expect(result.platformUserInfo.platformAdditionalInfo.enableOneTimeLogAfterBullhornLogin).toBeUndefined();
+                expect(result.returnMessage.message).toBe('Connected to Bullhorn.');
+            });
         });
 
         it('should return error on login failure', async () => {
@@ -328,14 +552,16 @@ describe('Bullhorn Connector', () => {
     describe('findContact', () => {
         beforeEach(() => {
             // Mock commentActionList for all findContact tests - use fetchFn to simulate real behavior
-            getOrRefreshAccountData.mockImplementation(async ({ fetchFn, dataKey }) => {
-                if (dataKey === 'commentActionList') {
-                    return [{ const: 'Call', title: 'Call' }, { const: 'Email', title: 'Email' }];
+            getAccountData.mockImplementation(async ({ dataKey }) => {
+                if (dataKey === 'bullhornData') {
+                    return {
+                        commentActionList: [{ const: 'Call', title: 'Call' }, { const: 'Email', title: 'Email' }],
+                        leadStatuses: [{ const: 'Active', title: 'Active' }],
+                        candidateStatuses: [{ const: 'Active', title: 'Active' }],
+                        contactStatuses: [{ const: 'Active', title: 'Active' }]
+                    };
                 }
-                if (dataKey === 'leadStatuses' || dataKey === 'candidateStatuses' || dataKey === 'contactStatuses') {
-                    return [{ const: 'Active', title: 'Active' }];
-                }
-                return [];
+                return {};
             });
         });
 
@@ -528,17 +754,13 @@ describe('Bullhorn Connector', () => {
             expect(createNewOption.defaultContactType).toBe('Lead');
         });
 
-        it('should fetch lead, candidate, and contact statuses when using fetchFn', async () => {
-            // Make getOrRefreshAccountData call the fetchFn
-            getOrRefreshAccountData.mockImplementation(async ({ fetchFn, dataKey }) => {
-                if (fetchFn) {
-                    try {
-                        return await fetchFn();
-                    } catch (e) {
-                        return [];
-                    }
+        it('should fetch lead, candidate, and contact statuses from the account data registry', async () => {
+            getAccountData.mockImplementation(async ({ dataKey }) => {
+                try {
+                    return await bullhorn.accountData[dataKey].fetch({ user: mockUser });
+                } catch (e) {
+                    return {};
                 }
-                return [];
             });
 
             // Mock all searches return empty
@@ -595,6 +817,78 @@ describe('Bullhorn Connector', () => {
             const createNewOption = result.matchedContactInfo.find(c => c.id === 'createNewContact');
             expect(createNewOption).toBeDefined();
             expect(createNewOption.additionalInfo.Lead).toBeDefined();
+        });
+
+        it.each([
+            ['settings/commentActionList', '/settings/commentActionList'],
+            ['meta/Lead', '/meta/Lead'],
+            ['meta/Candidate', '/meta/Candidate'],
+            ['meta/ClientContact', '/meta/ClientContact']
+        ])('should find existing contacts when %s account data is forbidden', async (_endpointName, forbiddenPath) => {
+            getAccountData.mockImplementation(async ({ dataKey }) => bullhorn.accountData[dataKey].fetch({ user: mockUser }));
+
+            const accountDataRequests = [
+                { path: '/settings/commentActionList', response: { commentActionList: ['Call'] } },
+                { path: '/meta/Lead', response: { fields: [] } },
+                { path: '/meta/Candidate', response: { fields: [] } },
+                { path: '/meta/ClientContact', response: { fields: [] } }
+            ];
+            for (const request of accountDataRequests) {
+                const scope = nock(restUrl.slice(0, -1)).get(request.path);
+                if (request.path.startsWith('/meta/')) {
+                    scope.query({ fields: 'status' });
+                }
+                if (request.path === forbiddenPath) {
+                    scope.reply(403, { error: 'Forbidden' });
+                }
+                else {
+                    scope.reply(200, request.response);
+                }
+            }
+
+            nock(restUrl.slice(0, -1))
+                .post('/search/ClientContact')
+                .query(true)
+                .reply(200, {
+                    data: [{
+                        id: 101,
+                        name: 'John Doe',
+                        email: 'john@example.com',
+                        phone: '+14155551234',
+                        dateAdded: Date.now(),
+                        dateLastModified: Date.now(),
+                        dateLastVisit: Date.now()
+                    }]
+                }, mockBullhornRateLimitHeaders);
+            nock(restUrl.slice(0, -1))
+                .post('/search/Candidate')
+                .query(true)
+                .reply(200, { data: [] }, mockBullhornRateLimitHeaders);
+            nock(restUrl.slice(0, -1))
+                .post('/search/Lead')
+                .query(true)
+                .reply(200, { data: [] }, mockBullhornRateLimitHeaders);
+
+            const result = await bullhorn.findContact({
+                user: mockUser,
+                authHeader,
+                phoneNumber: '+14155551234',
+                overridingFormat: '',
+                isExtension: 'false'
+            });
+
+            expect(result.successful).toBe(true);
+            expect(result.matchedContactInfo).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: 101, name: 'John Doe', type: 'Contact' })
+            ]));
+            const contact = result.matchedContactInfo.find(c => c.id === 101);
+            if (forbiddenPath === '/settings/commentActionList') {
+                expect(contact.additionalInfo).toBeNull();
+            }
+            else {
+                expect(contact.additionalInfo.noteActions).toEqual([{ const: 'Call', title: 'Call' }]);
+            }
+            expect(mockUser.save).not.toHaveBeenCalled();
         });
     });
 
@@ -930,8 +1224,12 @@ describe('Bullhorn Connector', () => {
         const mockCallLogData = createMockCallLog();
 
         it('should create a Note for call log', async () => {
+            let capturedBody;
             nock(restUrl.slice(0, -1))
-                .put('/entity/Note')
+                .put('/entity/Note', body => {
+                    capturedBody = body;
+                    return true;
+                })
                 .reply(200, {
                     changedEntityId: 501
                 }, mockBullhornRateLimitHeaders);
@@ -952,6 +1250,41 @@ describe('Bullhorn Connector', () => {
             expect(result.logId).toBe(501);
             expect(result.returnMessage.messageType).toBe('success');
             expect(result.returnMessage.message).toBe('Call logged');
+            expect(capturedBody.personReference).toEqual({
+                id: 101,
+                personSubtype: 'Contact',
+                _subtype: 'ClientContact'
+            });
+        });
+
+        it('keeps non-numeric ids and omits _subtype for unmapped contact types', async () => {
+            let capturedBody;
+            nock(restUrl.slice(0, -1))
+                .put('/entity/Note', body => {
+                    capturedBody = body;
+                    return true;
+                })
+                .reply(200, {
+                    changedEntityId: 503
+                }, mockBullhornRateLimitHeaders);
+
+            await bullhorn.createCallLog({
+                user: mockUser,
+                contactInfo: createMockContact({ id: 'ext-abc', name: 'Jane Doe', type: 'Placement' }),
+                authHeader,
+                callLog: mockCallLogData,
+                note: 'Test note',
+                additionalSubmission: { noteActions: 'Call' },
+                aiNote: null,
+                transcript: null,
+                composedLogDetails: '<b>Call details</b>',
+                hashedAccountId: 'hash-123'
+            });
+
+            expect(capturedBody.personReference).toEqual({
+                id: 'ext-abc',
+                personSubtype: 'Placement'
+            });
         });
 
         it('should use default noteActions when not provided', async () => {
@@ -1190,6 +1523,153 @@ describe('Bullhorn Connector', () => {
 
             expect(result.returnMessage.messageType).toBe('success');
         });
+
+        it('enables one-time call logging when Bullhorn denies updating an existing Note', async () => {
+            const existingCallLogDetails = {
+                comments: 'Existing comments',
+                commentingPerson: { id: 123 }
+            };
+
+            nock(restUrl.slice(0, -1))
+                .post('/entity/Note/501')
+                .reply(403, {
+                    errorMessage: 'No update rights. entity=com.bullhorn.entity.note.Note@2c196a4, PK=46241444',
+                    errorMessageKey: 'errors.entitlements.noUpdateRights',
+                    errorCode: 403
+                });
+
+            const result = await bullhorn.updateCallLog({
+                user: mockUser,
+                existingCallLog,
+                authHeader,
+                recordingLink: null,
+                subject: null,
+                note: null,
+                startTime: Date.now(),
+                duration: 300,
+                result: null,
+                aiNote: null,
+                transcript: null,
+                additionalSubmission: null,
+                composedLogDetails: 'Updated details',
+                existingCallLogDetails,
+                hashedAccountId: 'hash-123'
+            });
+
+            expect(mockUser.update).toHaveBeenCalledWith({
+                userSettings: {
+                    oneTimeLog: { value: true }
+                }
+            });
+            expect(result.returnMessage).toMatchObject({
+                messageType: 'warning',
+                message: expect.stringContaining('enabled automatically')
+            });
+            expect(result.extraDataTracking.statusCode).toBe(403);
+        });
+
+        describe('when Bullhorn denies updating an existing Note', () => {
+            const existingCallLogDetails = {
+                comments: 'Existing comments',
+                commentingPerson: { id: 123 }
+            };
+
+            function mockNoteUpdate403(errorMessageKey = 'errors.entitlements.noUpdateRights') {
+                nock(restUrl.slice(0, -1))
+                    .post('/entity/Note/501')
+                    .reply(403, {
+                        errorMessage: 'No update rights. entity=com.bullhorn.entity.note.Note@2c196a4, PK=46241444',
+                        errorMessageKey,
+                        errorCode: 403
+                    });
+            }
+
+            function callUpdateCallLog() {
+                return bullhorn.updateCallLog({
+                    user: mockUser,
+                    existingCallLog,
+                    authHeader,
+                    recordingLink: null,
+                    subject: null,
+                    note: null,
+                    startTime: Date.now(),
+                    duration: 300,
+                    result: null,
+                    aiNote: null,
+                    transcript: null,
+                    additionalSubmission: null,
+                    composedLogDetails: 'Updated details',
+                    existingCallLogDetails,
+                    hashedAccountId: 'hash-123'
+                });
+            }
+
+            it('does not update the user when one-time call logging is already enabled', async () => {
+                mockUser.userSettings = { oneTimeLog: { value: true } };
+                mockNoteUpdate403();
+
+                const result = await callUpdateCallLog();
+
+                expect(mockUser.update).not.toHaveBeenCalled();
+                expect(result.updatedNote).toBe('Existing comments');
+                expect(result.returnMessage).toMatchObject({
+                    messageType: 'warning',
+                    message: expect.stringContaining('already enabled')
+                });
+            });
+
+            it('enables one-time call logging for users without saved settings', async () => {
+                mockUser.userSettings = undefined;
+                mockNoteUpdate403();
+
+                await callUpdateCallLog();
+
+                expect(mockUser.update).toHaveBeenCalledWith({
+                    userSettings: {
+                        oneTimeLog: { value: true }
+                    }
+                });
+                expect(mockUser.userSettings).toEqual({ oneTimeLog: { value: true } });
+            });
+
+            it('rethrows 403 errors that are not Note update-rights errors', async () => {
+                mockNoteUpdate403('errors.entitlements.noReadRights');
+
+                await expect(callUpdateCallLog()).rejects.toMatchObject({ response: { status: 403 } });
+                expect(mockUser.update).not.toHaveBeenCalled();
+            });
+
+            it('rethrows update-rights errors from copying notes to the contact record', async () => {
+                nock(restUrl.slice(0, -1))
+                    .post('/entity/Note/501')
+                    .reply(200, { changedEntityId: 501 }, mockBullhornRateLimitHeaders);
+                nock(restUrl.slice(0, -1))
+                    .post(`/entity/Lead/${existingCallLog.contactId}`)
+                    .reply(403, {
+                        errorMessageKey: 'errors.entitlements.noUpdateRights',
+                        errorCode: 403
+                    });
+
+                await expect(bullhorn.updateCallLog({
+                    user: mockUser,
+                    existingCallLog,
+                    authHeader,
+                    recordingLink: null,
+                    subject: null,
+                    note: 'Agent note',
+                    startTime: Date.now(),
+                    duration: 300,
+                    result: null,
+                    aiNote: null,
+                    transcript: null,
+                    additionalSubmission: { copyToContactComments: true },
+                    composedLogDetails: 'Updated details',
+                    existingCallLogDetails,
+                    hashedAccountId: 'hash-123'
+                })).rejects.toMatchObject({ response: { status: 403 } });
+                expect(mockUser.update).not.toHaveBeenCalled();
+            });
+        });
     });
 
     // ==================== upsertCallDisposition ====================
@@ -1369,6 +1849,39 @@ describe('Bullhorn Connector', () => {
 
             expect(result.logId).toBe(601);
             expect(result.returnMessage.message).toBe('Message logged');
+        });
+
+        it('should create a shared SMS log with the shared conversation body and date', async () => {
+            let capturedBody;
+            nock(restUrl.slice(0, -1))
+                .put('/entity/Note', body => {
+                    capturedBody = body;
+                    return true;
+                })
+                .reply(200, {
+                    changedEntityId: 604
+                }, mockBullhornRateLimitHeaders);
+
+            const result = await bullhorn.createMessageLog({
+                user: mockUser,
+                contactInfo: createMockContact({ id: 202, name: 'Jane Candidate', type: 'Candidate' }),
+                sharedSMSLogContent: {
+                    body: 'Shared conversation body',
+                    conversationCreatedDate: '2026-10-01T10:00:00.000Z'
+                },
+                authHeader,
+                message: mockMessageData,
+                additionalSubmission: { noteActions: 'SMS' },
+                recordingLink: null,
+                faxDocLink: null
+            });
+
+            expect(result.logId).toBe(604);
+            expect(capturedBody).toMatchObject({
+                comments: 'Shared conversation body',
+                dateAdded: '2026-10-01T10:00:00.000Z',
+                personReference: { id: 202, personSubtype: 'Candidate', _subtype: 'Candidate' }
+            });
         });
 
         it('should create a voicemail message log', async () => {
@@ -1599,11 +2112,11 @@ describe('Bullhorn Connector', () => {
     // ==================== Error Scenarios ====================
     describe('Error Scenarios', () => {
         it('should handle 500 server errors in findContact', async () => {
-            getOrRefreshAccountData.mockImplementation(async ({ fetchFn, dataKey }) => {
-                if (dataKey === 'commentActionList') {
-                    return [{ const: 'Call', title: 'Call' }];
+            getAccountData.mockImplementation(async ({ dataKey }) => {
+                if (dataKey === 'bullhornData') {
+                    return { commentActionList: [{ const: 'Call', title: 'Call' }] };
                 }
-                return [];
+                return {};
             });
 
             nock(restUrl.slice(0, -1))
@@ -1913,6 +2426,49 @@ describe('Bullhorn Connector', () => {
             expect(result.returnMessage.messageType).toBe('success');
         });
 
+        it('should read the pending note pattern from the fetched Note when details are not passed', async () => {
+            let capturedBody;
+            nock(restUrl.slice(0, -1))
+                .get('/entity/Note/501')
+                .query(true)
+                .reply(200, {
+                    data: {
+                        comments: '<br>From auto logging (Pending)<br>Old content',
+                        commentingPerson: { id: 123 }
+                    }
+                }, mockBullhornRateLimitHeaders);
+            nock(restUrl.slice(0, -1))
+                .post('/entity/Note/501', body => {
+                    capturedBody = body;
+                    return true;
+                })
+                .reply(200, {
+                    changedEntityId: 501
+                }, mockBullhornRateLimitHeaders);
+
+            const result = await bullhorn.updateCallLog({
+                user: mockUser,
+                existingCallLog,
+                authHeader,
+                recordingLink: null,
+                subject: null,
+                note: null,
+                startTime: Date.now(),
+                duration: 300,
+                result: 'Connected',
+                aiNote: null,
+                transcript: null,
+                additionalSubmission: null,
+                composedLogDetails: 'Updated details',
+                existingCallLogDetails: null,
+                hashedAccountId: 'hash-123',
+                isFromSSCL: true
+            });
+
+            expect(result.returnMessage.messageType).toBe('success');
+            expect(capturedBody.comments).toBe('Updated details');
+        });
+
         it('should update upsert fields when isFromSSCL without pending note', async () => {
             const existingCallLogDetails = {
                 comments: 'User entered notes without pending marker',
@@ -2011,6 +2567,7 @@ describe('Bullhorn Connector', () => {
     // ==================== createContact auth error handling ====================
     describe('createContact auth error handling', () => {
         it('should refresh session on auth error when fetching commentActionList', async () => {
+            getAccountData.mockImplementation(async ({ dataKey }) => bullhorn.accountData[dataKey].fetch({ user: mockUser }));
             // First call fails with 401
             nock(restUrl.slice(0, -1))
                 .get('/settings/commentActionList')
@@ -2031,6 +2588,9 @@ describe('Bullhorn Connector', () => {
                 .reply(200, {
                     commentActionList: ['Call']
                 }, mockBullhornRateLimitHeaders);
+            nock(restUrl.slice(0, -1)).get('/meta/Lead').query(true).reply(200, { fields: [] });
+            nock(restUrl.slice(0, -1)).get('/meta/Candidate').query(true).reply(200, { fields: [] });
+            nock(restUrl.slice(0, -1)).get('/meta/ClientContact').query(true).reply(200, { fields: [] });
 
             // Lead creation
             nock(restUrl.slice(0, -1))
@@ -2307,6 +2867,64 @@ describe('Bullhorn Connector', () => {
 
             expect(result).toEqual(userInfo);
         });
+
+        it('enables one-time call logging and clears the login flag after user persistence', async () => {
+            const userInfo = { id: '456-bullhorn' };
+            const persistedUser = createMockUser({
+                id: '456-bullhorn',
+                userSettings: {
+                    language: { value: 'en-US' }
+                },
+                platformAdditionalInfo: {
+                    enableOneTimeLogAfterBullhornLogin: true,
+                    restUrl
+                }
+            });
+            UserModel.findByPk.mockResolvedValue(persistedUser);
+
+            const result = await bullhorn.postSaveUserInfo({
+                userInfo,
+                oauthApp: {}
+            });
+
+            expect(persistedUser.update).toHaveBeenCalledWith({
+                userSettings: {
+                    language: { value: 'en-US' },
+                    oneTimeLog: { value: true }
+                },
+                platformAdditionalInfo: {
+                    restUrl
+                }
+            });
+            expect(result).toEqual(userInfo);
+        });
+
+        it('only clears the login flag when one-time call logging is already enabled', async () => {
+            const userInfo = { id: '456-bullhorn' };
+            const persistedUser = createMockUser({
+                id: '456-bullhorn',
+                userSettings: {
+                    oneTimeLog: { value: true }
+                },
+                platformAdditionalInfo: {
+                    enableOneTimeLogAfterBullhornLogin: true,
+                    restUrl
+                }
+            });
+            UserModel.findByPk.mockResolvedValue(persistedUser);
+
+            await bullhorn.postSaveUserInfo({
+                userInfo,
+                oauthApp: {}
+            });
+
+            expect(persistedUser.update).toHaveBeenCalledWith({
+                platformAdditionalInfo: {
+                    restUrl
+                }
+            });
+            expect(persistedUser.platformAdditionalInfo).toEqual({ restUrl });
+        });
     });
 
     // ==================== Token Refresh with checkAndRefreshAccessToken ====================
@@ -2443,8 +3061,8 @@ describe('Bullhorn Connector', () => {
             // Call with skipLock = true to avoid lock complexity
             const result = await bullhorn.checkAndRefreshAccessToken({}, userWithToken, 20, true);
 
-            // Should still return the user (with error logged)
-            expect(result).toBeDefined();
+            // A failed refresh must not be treated as a usable Bullhorn session.
+            expect(result).toBeNull();
         });
 
         it('should wait for lock and return refreshed user when lock exists', async () => {
@@ -2678,11 +3296,11 @@ describe('Bullhorn Connector', () => {
     // ==================== findContact with overriding format ====================
     describe('findContact with overriding format', () => {
         beforeEach(() => {
-            getOrRefreshAccountData.mockImplementation(async ({ fetchFn, dataKey }) => {
-                if (dataKey === 'commentActionList') {
-                    return [{ const: 'Call', title: 'Call' }];
+            getAccountData.mockImplementation(async ({ dataKey }) => {
+                if (dataKey === 'bullhornData') {
+                    return { commentActionList: [{ const: 'Call', title: 'Call' }] };
                 }
-                return [];
+                return {};
             });
         });
 
@@ -2717,23 +3335,18 @@ describe('Bullhorn Connector', () => {
         });
     });
 
-    // ==================== findContact status fetching errors ====================
-    describe('findContact with status fetching errors', () => {
-        it('should handle lead status fetch error gracefully', async () => {
-            // Make getOrRefreshAccountData throw for leadStatuses
-            getOrRefreshAccountData.mockImplementation(async ({ fetchFn, dataKey }) => {
-                if (dataKey === 'commentActionList') {
-                    return [{ const: 'Call', title: 'Call' }];
+    // ==================== findContact incomplete status data ====================
+    describe('findContact with incomplete status account data', () => {
+        it('should handle missing lead statuses gracefully', async () => {
+            getAccountData.mockImplementation(async ({ dataKey }) => {
+                if (dataKey === 'bullhornData') {
+                    return {
+                        commentActionList: [{ const: 'Call', title: 'Call' }],
+                        candidateStatuses: [{ const: 'Active', title: 'Active' }],
+                        contactStatuses: [{ const: 'Active', title: 'Active' }]
+                    };
                 }
-                if (dataKey === 'leadStatuses') {
-                    const error = new Error('Status fetch failed');
-                    error.response = { status: 500 };
-                    throw error;
-                }
-                if (dataKey === 'candidateStatuses' || dataKey === 'contactStatuses') {
-                    return [{ const: 'Active', title: 'Active' }];
-                }
-                return [];
+                return {};
             });
 
             nock(restUrl.slice(0, -1))
@@ -2764,20 +3377,16 @@ describe('Bullhorn Connector', () => {
             expect(createNewOption).toBeDefined();
         });
 
-        it('should handle candidate status fetch error gracefully', async () => {
-            getOrRefreshAccountData.mockImplementation(async ({ fetchFn, dataKey }) => {
-                if (dataKey === 'commentActionList') {
-                    return [{ const: 'Call', title: 'Call' }];
+        it('should handle missing candidate statuses gracefully', async () => {
+            getAccountData.mockImplementation(async ({ dataKey }) => {
+                if (dataKey === 'bullhornData') {
+                    return {
+                        commentActionList: [{ const: 'Call', title: 'Call' }],
+                        leadStatuses: [{ const: 'Active', title: 'Active' }],
+                        contactStatuses: [{ const: 'Active', title: 'Active' }]
+                    };
                 }
-                if (dataKey === 'candidateStatuses') {
-                    const error = new Error('Status fetch failed');
-                    error.response = { status: 500 };
-                    throw error;
-                }
-                if (dataKey === 'leadStatuses' || dataKey === 'contactStatuses') {
-                    return [{ const: 'Active', title: 'Active' }];
-                }
-                return [];
+                return {};
             });
 
             nock(restUrl.slice(0, -1))
@@ -2806,20 +3415,16 @@ describe('Bullhorn Connector', () => {
             expect(result.successful).toBe(true);
         });
 
-        it('should handle contact status fetch error gracefully', async () => {
-            getOrRefreshAccountData.mockImplementation(async ({ fetchFn, dataKey }) => {
-                if (dataKey === 'commentActionList') {
-                    return [{ const: 'Call', title: 'Call' }];
+        it('should handle missing contact statuses gracefully', async () => {
+            getAccountData.mockImplementation(async ({ dataKey }) => {
+                if (dataKey === 'bullhornData') {
+                    return {
+                        commentActionList: [{ const: 'Call', title: 'Call' }],
+                        leadStatuses: [{ const: 'Active', title: 'Active' }],
+                        candidateStatuses: [{ const: 'Active', title: 'Active' }]
+                    };
                 }
-                if (dataKey === 'contactStatuses') {
-                    const error = new Error('Status fetch failed');
-                    error.response = { status: 500 };
-                    throw error;
-                }
-                if (dataKey === 'leadStatuses' || dataKey === 'candidateStatuses') {
-                    return [{ const: 'Active', title: 'Active' }];
-                }
-                return [];
+                return {};
             });
 
             nock(restUrl.slice(0, -1))
@@ -2852,6 +3457,7 @@ describe('Bullhorn Connector', () => {
     // ==================== createContact non-auth error handling ====================
     describe('createContact non-auth error handling', () => {
         it('should throw on non-auth errors when fetching commentActionList', async () => {
+            getAccountData.mockImplementation(async ({ dataKey }) => bullhorn.accountData[dataKey].fetch({ user: mockUser }));
             // First call fails with 500 (non-auth error)
             nock(restUrl.slice(0, -1))
                 .get('/settings/commentActionList')
@@ -3366,11 +3972,16 @@ describe('Bullhorn Connector', () => {
     // ==================== findContact with multiple contact types in results ====================
     describe('findContact with multiple matches', () => {
         beforeEach(() => {
-            getOrRefreshAccountData.mockImplementation(async ({ fetchFn, dataKey }) => {
-                if (dataKey === 'commentActionList') {
-                    return [{ const: 'Call', title: 'Call' }];
+            getAccountData.mockImplementation(async ({ dataKey }) => {
+                if (dataKey === 'bullhornData') {
+                    return {
+                        commentActionList: [{ const: 'Call', title: 'Call' }],
+                        leadStatuses: [{ const: 'Active', title: 'Active' }],
+                        candidateStatuses: [{ const: 'Active', title: 'Active' }],
+                        contactStatuses: [{ const: 'Active', title: 'Active' }]
+                    };
                 }
-                return [{ const: 'Active', title: 'Active' }];
+                return {};
             });
         });
 
@@ -3553,6 +4164,73 @@ describe('Bullhorn Connector', () => {
             expect(result.returnMessage.message).toContain('Could not create appointment');
         });
 
+        it('should create appointments for client contacts and lead references', async () => {
+            nock(restUrl.slice(0, -1))
+                .put('/entity/Appointment', body => {
+                    return body.subject === 'Client contact meeting'
+                        && body.clientContactReference.id === 202;
+                })
+                .reply(200, { changedEntityId: 83 }, mockBullhornRateLimitHeaders);
+
+            nock(restUrl.slice(0, -1))
+                .put('/entity/AppointmentAttendee')
+                .reply(500, { error: 'attendee failed' });
+
+            const clientContactResult = await bullhorn.createAppointment({
+                user: mockUser,
+                payload: {
+                    title: 'Client contact meeting',
+                    summary: 'Discuss rollout',
+                    contacts: [{ id: '202', contactType: 'ClientContact' }]
+                }
+            });
+
+            expect(clientContactResult).toEqual({ appointmentId: '83' });
+
+            nock(restUrl.slice(0, -1))
+                .put('/entity/Appointment', body => {
+                    return body.subject === 'Lead follow-up'
+                        && body.lead.id === 303;
+                })
+                .reply(200, { changedEntityId: 84 }, mockBullhornRateLimitHeaders);
+
+            nock(restUrl.slice(0, -1))
+                .put('/entity/AppointmentAttendee', body => body.appointment.id === 84 && body.attendee.id === 303)
+                .reply(200, { changedEntityId: 984 }, mockBullhornRateLimitHeaders);
+
+            const leadResult = await bullhorn.createAppointment({
+                user: mockUser,
+                payload: {
+                    title: 'Lead follow-up',
+                    contacts: [{ id: '303', type: 'lead' }]
+                }
+            });
+
+            expect(leadResult).toEqual({ appointmentId: '84' });
+        });
+
+        it('should create a default appointment when payload fields are missing', async () => {
+            nock(restUrl.slice(0, -1))
+                .put('/entity/Appointment', body => {
+                    return body.subject === 'Appointment'
+                        && body.description === ''
+                        && typeof body.dateBegin === 'number'
+                        && typeof body.dateEnd === 'number'
+                        && body.isPrivate === false
+                        && body.isDeleted === false
+                        && !body.candidateReference
+                        && !body.clientContactReference
+                        && !body.lead;
+                })
+                .reply(200, { changedEntityId: 85 }, mockBullhornRateLimitHeaders);
+
+            const result = await bullhorn.createAppointment({
+                user: mockUser
+            });
+
+            expect(result).toEqual({ appointmentId: '85' });
+        });
+
         it('should update appointment details, remove old attendees, add new attendees, and refresh result', async () => {
             nock(restUrl.slice(0, -1))
                 .post('/entity/Appointment/77', body => {
@@ -3614,6 +4292,174 @@ describe('Bullhorn Connector', () => {
                 contactId: '202',
                 contactType: 'ClientContact'
             }));
+        });
+
+        it('should update minimal appointment fields without attendee reconciliation', async () => {
+            nock(restUrl.slice(0, -1))
+                .post('/entity/Appointment/78', body => {
+                    return body.subject === 'Minimal update'
+                        && body.description === undefined
+                        && body.dateBegin === undefined
+                        && body.dateEnd === undefined;
+                })
+                .reply(200, { changedEntityId: 78 }, mockBullhornRateLimitHeaders);
+
+            nock(restUrl.slice(0, -1))
+                .get('/entity/Appointment/78')
+                .query(true)
+                .reply(200, {
+                    data: {
+                        id: 78,
+                        subject: 'Minimal update',
+                        description: '',
+                        dateBegin: startMs,
+                        dateEnd: endMs
+                    }
+                }, mockBullhornRateLimitHeaders);
+
+            const result = await bullhorn.updateAppointment({
+                user: mockUser,
+                appointmentId: '78',
+                patchBody: { title: 'Minimal update' }
+            });
+
+            expect(result.appointment).toEqual(expect.objectContaining({
+                id: '78',
+                title: 'Minimal update'
+            }));
+        });
+
+        it('should skip attendee reconciliation when appointment id is not numeric', async () => {
+            nock(restUrl.slice(0, -1))
+                .post('/entity/Appointment/not-a-number')
+                .reply(200, { changedEntityId: 79 }, mockBullhornRateLimitHeaders);
+
+            nock(restUrl.slice(0, -1))
+                .get('/entity/Appointment/not-a-number')
+                .query(true)
+                .reply(200, {
+                    data: {
+                        id: 'not-a-number',
+                        subject: 'External appointment',
+                        dateBegin: startMs,
+                        dateEnd: endMs
+                    }
+                }, mockBullhornRateLimitHeaders);
+
+            const result = await bullhorn.updateAppointment({
+                user: mockUser,
+                appointmentId: 'not-a-number',
+                patchBody: {
+                    contacts: [{ id: 101 }]
+                }
+            });
+
+            expect(result.appointment.title).toBe('External appointment');
+        });
+
+        it('should tolerate attendee lookup rows and failed attendee changes', async () => {
+            nock(restUrl.slice(0, -1))
+                .post('/entity/Appointment/80')
+                .reply(200, { changedEntityId: 80 }, mockBullhornRateLimitHeaders);
+
+            nock(restUrl.slice(0, -1))
+                .get('/query/AppointmentAttendee')
+                .query(true)
+                .reply(200, {
+                    data: [
+                        { id: null, attendee: { id: 111 }, appointment: { id: 80 } },
+                        { id: 902, attendee: null, appointment: { id: 80 } },
+                        { id: 903, attendee: { id: 111 }, appointment: { id: 80 } }
+                    ]
+                }, mockBullhornRateLimitHeaders);
+
+            nock(restUrl.slice(0, -1))
+                .delete('/entity/AppointmentAttendee/903')
+                .reply(500, { error: 'delete failed' });
+
+            nock(restUrl.slice(0, -1))
+                .put('/entity/AppointmentAttendee', body => body.appointment.id === 80 && body.attendee.id === 202)
+                .reply(500, { error: 'add failed' });
+
+            nock(restUrl.slice(0, -1))
+                .get('/entity/Appointment/80')
+                .query(true)
+                .reply(200, {
+                    data: {
+                        id: 80,
+                        subject: 'Attendee errors ignored',
+                        dateBegin: startMs,
+                        dateEnd: endMs
+                    }
+                }, mockBullhornRateLimitHeaders);
+
+            const result = await bullhorn.updateAppointment({
+                user: mockUser,
+                appointmentId: '80',
+                patchBody: {
+                    contacts: [202, null, { id: 'bad' }, { id: 202 }]
+                }
+            });
+
+            expect(result.appointment.title).toBe('Attendee errors ignored');
+        });
+
+        it('should continue when attendee lookup fails and return warning on update failure', async () => {
+            nock(restUrl.slice(0, -1))
+                .post('/entity/Appointment/81')
+                .reply(200, { changedEntityId: 81 }, mockBullhornRateLimitHeaders);
+
+            nock(restUrl.slice(0, -1))
+                .get('/query/AppointmentAttendee')
+                .query(true)
+                .reply(500, { error: 'lookup failed' });
+
+            nock(restUrl.slice(0, -1))
+                .put('/entity/AppointmentAttendee', body => body.appointment.id === 81 && body.attendee.id === 303)
+                .reply(200, {}, mockBullhornRateLimitHeaders);
+
+            nock(restUrl.slice(0, -1))
+                .get('/entity/Appointment/81')
+                .query(true)
+                .reply(200, {
+                    data: {
+                        id: 81,
+                        subject: 'Lookup failed but refreshed',
+                        dateBegin: startMs,
+                        dateEnd: endMs
+                    }
+                }, mockBullhornRateLimitHeaders);
+
+            const result = await bullhorn.updateAppointment({
+                user: mockUser,
+                appointmentId: '81',
+                patchBody: {
+                    contacts: [{ id: '303' }]
+                }
+            });
+
+            expect(result.appointment.title).toBe('Lookup failed but refreshed');
+
+            nock(restUrl.slice(0, -1))
+                .post('/entity/Appointment/82')
+                .reply(500, { error: 'update failed' });
+
+            const failure = await bullhorn.updateAppointment({
+                user: mockUser,
+                appointmentId: '82',
+                patchBody: {
+                    title: 'will fail'
+                }
+            });
+
+            expect(failure).toEqual({
+                successful: false,
+                returnMessage: {
+                    messageType: 'warning',
+                    message: 'Error updating appointment',
+                    ttl: 5000
+                }
+            });
         });
 
         it('should refresh and cancel appointments', async () => {

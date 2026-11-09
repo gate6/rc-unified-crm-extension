@@ -1,3 +1,4 @@
+const vm = require('vm');
 const request = require('supertest');
 const nock = require('nock');
 const { getServer } = require('../../src/index');
@@ -50,6 +51,79 @@ describe('Pipedrive Redirect Routes', () => {
             expect(res.text).toContain('Pipedrive Marketplace');
             expect(res.text).toContain('www.pipedrive.com/en/marketplace');
         });
+
+        describe('Admin Console callback handoff', () => {
+            const adminConsoleOrigin = 'https://appconnect.labs.ringcentral.com';
+            const adminState = 'platform=pipedrive&rcAccountId=1&adminPortal=true&oauthAttempt=abc';
+
+            // Runs the page's handleAdminPortalCallback against a stubbed window.
+            async function runHandoff({ search, opener }) {
+                const res = await request(getServer()).get('/pipedrive-redirect');
+                const script = /<script id="admin-portal-callback">([\s\S]*?)<\/script>/.exec(res.text)[1];
+                const context = vm.createContext({ URLSearchParams });
+                vm.runInContext(script, context);
+                const win = { location: { search, href: `https://connector.test/pipedrive-redirect${search}` }, opener };
+                context.win = win;
+                return { result: vm.runInContext('handleAdminPortalCallback(win)', context), win };
+            }
+
+            function createOpener() {
+                const calls = [];
+                return { calls, postMessage: (message, origin) => calls.push({ message, origin }) };
+            }
+
+            test('should post the callback only to the Admin Console origin', async () => {
+                const opener = createOpener();
+                const search = `?code=abc&state=${encodeURIComponent(adminState)}`;
+                const { result, win } = await runHandoff({ search, opener });
+
+                expect(result).toEqual('sent');
+                expect(opener.calls).toEqual([
+                    { message: { callbackUri: win.location.href }, origin: adminConsoleOrigin }
+                ]);
+            });
+
+            test('should not take the target origin from the URL', async () => {
+                const opener = createOpener();
+                const state = `${adminState}&adminOrigin=${encodeURIComponent('https://evil.example.com')}`;
+                const search = `?code=abc&adminOrigin=${encodeURIComponent('https://evil.example.com')}&state=${encodeURIComponent(state)}`;
+                const { result } = await runHandoff({ search, opener });
+
+                expect(result).toEqual('sent');
+                expect(opener.calls.map((call) => call.origin)).toEqual([adminConsoleOrigin]);
+            });
+
+            test('should forward provider errors to the Admin Console', async () => {
+                const opener = createOpener();
+                const search = `?error=access_denied&state=${encodeURIComponent(adminState)}`;
+                const { result } = await runHandoff({ search, opener });
+
+                expect(result).toEqual('sent');
+                expect(opener.calls).toHaveLength(1);
+            });
+
+            test('should report no-opener when the opener is gone', async () => {
+                const search = `?code=abc&state=${encodeURIComponent(adminState)}`;
+                const { result } = await runHandoff({ search, opener: null });
+
+                expect(result).toEqual('no-opener');
+            });
+
+            test('should ignore callbacks that are not from the Admin Console', async () => {
+                const opener = createOpener();
+                const cases = [
+                    '',
+                    '?code=abc',
+                    `?code=abc&state=${encodeURIComponent('platform=pipedrive')}`,
+                    `?state=${encodeURIComponent(adminState)}`
+                ];
+                for (const search of cases) {
+                    const { result } = await runHandoff({ search, opener });
+                    expect(result).toEqual('none');
+                }
+                expect(opener.calls).toHaveLength(0);
+            });
+        });
     });
 
     describe('DELETE /pipedrive-redirect', () => {
@@ -67,7 +141,7 @@ describe('Pipedrive Redirect Routes', () => {
             expect(userCheck).not.toBeNull();
         });
 
-        test('should delete user with valid basic auth', async () => {
+        test('should revoke credentials and preserve user settings with valid basic auth', async () => {
             // Create a temporary user for this test with unique ID
             const tempUserId = `tempDeleteUser_${Date.now()}`;
             await UserModel.create({
@@ -76,7 +150,8 @@ describe('Pipedrive Redirect Routes', () => {
                 platform: 'pipedrive',
                 rcUserNumber: '+19876543210',
                 accessToken: 'tempAccessToken',
-                refreshToken: 'tempRefreshToken'
+                refreshToken: 'tempRefreshToken',
+                userSettings: { pipedriveCallActivityType: { value: 'meeting' } }
             });
 
             // Verify user exists
@@ -102,10 +177,14 @@ describe('Pipedrive Redirect Routes', () => {
 
             // Verify response
             expect(res.status).toEqual(200);
+            expect(res.text).toEqual('User disconnected');
 
-            // Verify user is deleted
+            // Keep the user record so reconnecting can restore its settings.
             userCheck = await UserModel.findByPk(tempUserId);
-            expect(userCheck).toBeNull();
+            expect(userCheck).not.toBeNull();
+            expect(userCheck.accessToken).toEqual('');
+            expect(userCheck.refreshToken).toEqual('');
+            expect(userCheck.userSettings).toEqual({ pipedriveCallActivityType: { value: 'meeting' } });
 
             // Clean up nock
             tokenRevokeScope.done();
@@ -158,6 +237,42 @@ describe('Pipedrive Redirect Routes', () => {
             expect(res.text).toEqual('Missing user_id');
         });
 
+        test('should disconnect the user when Pipedrive sends its numeric user id', async () => {
+            // Pipedrive's uninstall webhook sends the numeric id; we store `${id}-pipedrive`.
+            const numericId = Date.now();
+            const storedUserId = `${numericId}-pipedrive`;
+            await UserModel.create({
+                id: storedUserId,
+                hostname: 'test.pipedrive.com',
+                platform: 'pipedrive',
+                rcUserNumber: '+19876543213',
+                accessToken: 'numericAccessToken',
+                refreshToken: 'numericRefreshToken',
+                userSettings: { pipedriveCallActivityType: { value: 'call' } }
+            });
+
+            nock('https://oauth.pipedrive.com')
+                .post('/oauth/revoke')
+                .times(2)
+                .reply(200, {});
+
+            const credentials = Buffer.from(
+                `${process.env.PIPEDRIVE_CLIENT_ID}:${process.env.PIPEDRIVE_CLIENT_SECRET}`
+            ).toString('base64');
+
+            const res = await request(getServer())
+                .delete('/pipedrive-redirect')
+                .set('Authorization', `Basic ${credentials}`)
+                .send({ user_id: numericId });
+
+            expect(res.status).toEqual(200);
+            const userCheck = await UserModel.findByPk(storedUserId);
+            expect(userCheck).not.toBeNull();
+            expect(userCheck.accessToken).toEqual('');
+            expect(userCheck.refreshToken).toEqual('');
+            expect(userCheck.userSettings).toEqual({ pipedriveCallActivityType: { value: 'call' } });
+        });
+
         test('should handle non-existent user_id gracefully', async () => {
             const credentials = Buffer.from(
                 `${process.env.PIPEDRIVE_CLIENT_ID}:${process.env.PIPEDRIVE_CLIENT_SECRET}`
@@ -168,7 +283,7 @@ describe('Pipedrive Redirect Routes', () => {
                 .set('Authorization', `Basic ${credentials}`)
                 .send({ user_id: 'nonExistentUserId12345' });
 
-            // Should return 200 even for non-existent user (idempotent delete)
+            // Should return 200 even for non-existent user (idempotent disconnect)
             expect(res.status).toEqual(200);
         });
 
@@ -201,6 +316,10 @@ describe('Pipedrive Redirect Routes', () => {
 
             // Should return 500 on error
             expect(res.status).toEqual(500);
+            expect(res.body).toEqual({ error: 'Internal server error' });
+            expect(res.text).not.toContain('tempAccessToken3');
+            expect(res.text).not.toContain('tempRefreshToken3');
+            expect(res.text).not.toContain(process.env.PIPEDRIVE_CLIENT_SECRET);
 
             // Clean up
             await UserModel.destroy({ where: { id: tempUserId } });

@@ -1,5 +1,79 @@
 # Release notes
 
+## 2.1.5
+
+- Fix: CRM sign-in callbacks handle non-JSON state correctly, and failed plugin authorization shows a warning without continuing through CRM sign-in.
+- Fix: Background call and message logging no longer repeatedly display the CRM connection warning during a session.
+- Better: Automatic SMS, voicemail, and fax logging follows unknown-contact and multiple-contact preferences, including the earliest-created contact option.
+- Better: Selected SMS logging is available across CRM platforms when enabled in user or administrator settings.
+- Better: Contact widgets load through the dedicated getContactWidget interface when opened or refreshed, keeping contact matching separate from widget content.
+
+## 2.0.5
+
+- Fix: CRM sign-in callbacks handle non-JSON state correctly, and failed plugin authorization shows a warning without continuing through CRM sign-in.
+- Fix: Background call and message logging no longer repeatedly display the CRM connection warning during a session.
+- Better: Automatic SMS, voicemail, and fax logging follows unknown-contact and multiple-contact preferences, including the earliest-created contact option.
+
+## 2.1.4
+
+- New: Connectors can show a contact widget in the phone's side panel during calls by implementing the new getContactWidget interface.
+- Better: Plugins installed on an account now pick up newly published plugin versions automatically.
+- Better: Appointment creation and update now accept string contact IDs.
+
+## 2.0.4
+
+- Better: Plugins installed on an account now pick up newly published plugin versions automatically.
+- Better: Appointment creation and update now accept string contact IDs.
+
+## 2.0.1
+
+- Better: Pipedrive supports direct authrization now.
+- Fix: Pipedrive sign-in bug.
+
+## 2.0.0
+
+- Please refer to [2.0 announcement](https://community.ringcentral.com/integrations-app-connect-33/app-connect-2-0-is-coming-october-8-12077)
+
+## 1.7.44
+
+- Better: Added AC_DATABASE_URL to prevent conflicts with generic database environment variables while retaining DATABASE_URL compatibility.
+- Fix: OAuth login now rejects empty access tokens instead of continuing with an invalid session.
+- Fix: Restored Google Sheets creation for users and administrators by correctly passing App Connect authentication to the connector server.
+
+## 1.7.43
+
+- Fix: OAuth failure handleing
+- Fix: Bullhorn note action update
+
+## 1.7.42
+
+- New: Dynamic managed authentication options
+- Better: Proxy connector request failure logging
+- Fix: Unstable user session
+- Fix: Plugin admin setting page cannot be opened
+- Fix: Bullhorn contact search continues when optional account data cannot be loaded
+- Fix: Prevent duplicate Google Sheets call logs
+- Fix: Apply admin plugin configuration overrides immediately
+
+## 1.7.41
+
+- New: Account data share
+- Better: Call logs for voicemail now logs voicemail url
+- Fix: Meeting time format issue
+
+## 1.7.40
+
+- Fix: Get implemented interface in time
+- Fix: On log page, single search contact option becomes button
+
+## 1.7.39
+
+- New: AI notes support different languages
+
+## 1.7.38
+
+- Fix: Security patches
+
 ## 1.7.37
 
 - New: Custom fields for call pop parameters
@@ -179,7 +253,20 @@
 
 ## 1.7.0
 
-Release notes page: https://appconnect.labs.ringcentral.com/2.0/
+Release notes: see the [App Connect 2.0 announcement](https://community.ringcentral.com/integrations-app-connect-33/app-connect-2-0-is-coming-october-8-12077)
+
+## 1.6.39
+
+- Fix: AI Assistant preferences are no longer reset when the extension loads.
+- Better: Added confirmation when AI Assistant settings are saved.
+
+## 1.6.38
+
+- Fix: Unstable user session
+
+## 1.6.37
+
+- Fix: Meeting time format issue
 
 ## 1.6.35
 

@@ -1,7 +1,4 @@
-# Setting up App Connect for Smokeball
-
-!!! info "Requires App Connect 2.0"
-    This integration is only available in [App Connect 2.0](../2.0/index.md). Make sure you have the latest version installed before getting started.
+# Smokeball by Captivo Labs
 
 Smokeball is the leading legal practice management software that boosts your productivity through automatic time tracking, document automation, and law society approved billing.
 
@@ -15,15 +12,17 @@ Smokeball is the leading legal practice management software that boosts your pro
 - Uses AI transcriptions to summarise conversations and extract tasks
 - Outbound calls directly from Smokeball
 
-!!! tip "Please note, this integration only works with Australian Smokeball accounts. US and UK integrations are coming soon."
-
-## Install the extension
-
-If you have not already done so, begin by [installing App Connect](https://appconnect.labs.ringcentral.com/2.0/) from the Chrome Web Store. 
+!!! tip "This integration is now compatible with Australian, US, & UK Smokeball accounts."
 
 <iframe width="825" height="464" src="https://www.youtube.com/embed/6mxT9D4chr0?si=EqiXQBOwacLlvZXX" title="Ring Central + Smokeball by Captivo Labs" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
 
-## Setup the extension
+## Setup and configuration
+
+### Install the extension
+
+If you have not already done so, begin by [installing App Connect](../getting-started.md) from the Chrome Web Store. 
+
+### Connect to Smokeball
 
 Once the extension has been installed, follow these steps to setup and configure the extension for Smokeball. 
 
@@ -31,13 +30,13 @@ Once the extension has been installed, follow these steps to setup and configure
 
 2. While visiting a Smokeball application page, click the quick access button to bring the dialer to the foreground.
 
-![Launch App Connect](../img/smokeball/smokeball-rc-button.png){ .mw-300 }
+![Launch App Connect](../img/crm-smokeball-rc-button.png){ .mw-300 }
 
 3. Login with your RingCentral account.
 
 4. Navigate to the Settings screen in App Connect, and find the option labeled "Smokeball."
 
-![Smokeball Connect](../img/smokeball/smokeball-rc-connect.png)
+![Smokeball Connect](../img/crm-smokeball-rc-connect.png)
 
 5. Click the "Connect" button. 
 
@@ -45,7 +44,7 @@ Once the extension has been installed, follow these steps to setup and configure
 
 When you login successfully, the browser extension will automatically update to show you are connected to Smokeball. If you are connected, the button next to Smokeball will say, "logout".
 
-![Smokeball Connected](../img/smokeball/smokeball-connected.png)
+![Smokeball Connected](../img/crm-smokeball-connected.png)
 
 And with that, you will be connected to Smokeball and ready to begin using the integration.
 

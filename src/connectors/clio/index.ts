@@ -6,12 +6,12 @@ const axios = /** @type {any} */ (require('axios'));
 const moment = /** @type {any} */ (require('moment-timezone'));
 const url = /** @type {any} */ (require('url'));
 const { parsePhoneNumber } = /** @type {any} */ (require('awesome-phonenumber'));
-const jwt = /** @type {any} */ (require('../../../packages/core/lib/jwt'));
-const { UserModel } = /** @type {any} */ (require('../../../packages/core/models/userModel'));
-const { AdminConfigModel } = /** @type {any} */ (require('../../../packages/core/models/adminConfigModel'));
-const { LOG_DETAILS_FORMAT_TYPE } = /** @type {any} */ (require('../../../packages/core/lib/constants'));
-const logger = /** @type {any} */ (require('../../../packages/core/lib/logger'));
-const { handleDatabaseError } = /** @type {any} */ (require('../../../packages/core/lib/errorHandler'));
+const jwt = /** @type {any} */ (require('@app-connect/core/lib/jwt'));
+const { UserModel } = /** @type {any} */ (require('@app-connect/core/models/userModel'));
+const { AdminConfigModel } = /** @type {any} */ (require('@app-connect/core/models/adminConfigModel'));
+const { LOG_DETAILS_FORMAT_TYPE } = /** @type {any} */ (require('@app-connect/core/lib/constants'));
+const logger = /** @type {any} */ (require('@app-connect/core/lib/logger'));
+const { handleDatabaseError } = /** @type {any} */ (require('@app-connect/core/lib/errorHandler'));
 
 const CLIO_REDIRECT_URI = 'https://ringcentral.github.io/ringcentral-embeddable/redirect.html';
 const CLIO_REDIRECT_URI_MCP = 'https://ringcentral.github.io/ringcentral-embeddable/redirect.html';
@@ -66,6 +66,29 @@ function calculateSmsTimeEntry({ message, user }) {
         nonBillable,
         actualTimeSeconds,
         minimumDuration
+    };
+}
+
+function aggregateOutboundSmsMessages({ message, messages = [] }) {
+    const candidates = Array.isArray(messages) && messages.length > 0
+        ? messages
+        : message
+            ? [message]
+            : [];
+    const outboundMessages = candidates.filter(candidate => candidate?.direction === 'Outbound');
+    if (outboundMessages.length === 0) {
+        return null;
+    }
+    const typingDurationMs = outboundMessages.reduce((total, candidate) => {
+        const duration = Number(candidate?.typingDurationMs);
+        return total + (Number.isFinite(duration) && duration > 0 ? duration : 0);
+    }, 0);
+    return {
+        message: {
+            ...outboundMessages[0],
+            typingDurationMs,
+        },
+        messageCount: outboundMessages.length,
     };
 }
 
@@ -307,6 +330,74 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat = '
         successful: true,
         matchedContactInfo,
         extraDataTracking
+    };
+}
+
+const WIDGET_MAX_MATTERS = 10;
+
+// Example of a contact widget: read-only contact info shown in the "{CRM name} Contact" side panel.
+// `contacts` are the matched contacts the client cached from findContact, so name, type, dates and matters
+// are already there and no Clio request is needed. `schema`/`uiSchema` is an Embeddable JSON schema page and
+// `ui:order` sets the order: a heading, a one-line summary, an "Open in Clio" button and the matters list.
+// `links` maps the button (by its property name) and each matter (by its list value) to the Clio page the
+// client opens on click.
+function buildContactWidget({ hostname, contact }: { hostname: string, contact: any }) {
+    const matters: any[] = contact.additionalInfo?.matters ?? [];
+    const shownMatters = matters.slice(0, WIDGET_MAX_MATTERS);
+    const dateOnly = (value: unknown) => String(value).slice(0, 10);
+    const summary = [
+        contact.type ?? 'Contact',
+        contact.createdDate ? `Created ${dateOnly(contact.createdDate)}` : null,
+        contact.mostRecentActivityDate ? `Updated ${dateOnly(contact.mostRecentActivityDate)}` : null
+    ].filter(Boolean).join(' · ');
+    // A typography field shows its schema `description` (Markdown), not formData.
+    const properties: Record<string, any> = {
+        name: { type: 'string', description: contact.name },
+        summary: { type: 'string', description: summary },
+        openInClio: { type: 'string', title: 'Open in Clio' },
+        mattersTitle: { type: 'string', description: matters.length > 0 ? `Matters (${matters.length})` : 'Matters' }
+    };
+    const uiSchema: Record<string, any> = {
+        name: { 'ui:field': 'typography', 'ui:variant': 'subheading1' },
+        summary: { 'ui:field': 'typography', 'ui:variant': 'caption1' },
+        openInClio: { 'ui:field': 'button', 'ui:variant': 'outlined', 'ui:fullWidth': true },
+        mattersTitle: { 'ui:field': 'typography', 'ui:variant': 'subheading2' }
+    };
+    const links: Record<string, string> = { openInClio: `https://${hostname}/nc/#/contacts/${contact.id}` };
+    if (shownMatters.length > 0) {
+        properties.matters = {
+            type: 'string',
+            oneOf: shownMatters.map(m => ({ const: String(m.const), title: m.title, description: m.description }))
+        };
+        uiSchema.matters = { 'ui:field': 'list', 'ui:showSelected': false };
+        for (const m of shownMatters) {
+            links[String(m.const)] = `https://${hostname}/nc/#/matters/${m.const}`;
+        }
+    }
+    else {
+        properties.noMatters = { type: 'string', description: 'No matters for this contact.' };
+        uiSchema.noMatters = { 'ui:field': 'typography', 'ui:variant': 'caption1' };
+    }
+    if (matters.length > shownMatters.length) {
+        properties.moreMatters = { type: 'string', description: `+${matters.length - shownMatters.length} more in Clio` };
+        uiSchema.moreMatters = { 'ui:field': 'typography', 'ui:variant': 'caption1' };
+    }
+    // Embeddable does not keep the order of `properties`, so the order is stated explicitly.
+    uiSchema['ui:order'] = Object.keys(properties);
+    return {
+        schema: { type: 'object', properties },
+        uiSchema,
+        formData: {},
+        links
+    };
+}
+
+async function getContactWidget({ user, contacts }) {
+    return {
+        successful: true,
+        widgets: (contacts ?? [])
+            .filter(contact => !contact.isNewContact)
+            .map(contact => ({ contactId: contact.id, widget: buildContactWidget({ hostname: user.hostname, contact }) }))
     };
 }
 
@@ -772,7 +863,7 @@ async function upsertCallDisposition({ user, existingCallLog, authHeader, dispos
     }
 }
 
-async function createMessageLog({ user, contactInfo, correspondents = [], sharedSMSLogContent, authHeader, message, additionalSubmission, recordingLink, faxDocLink, faxDownloadLink, imageLink, imageDownloadLink, imageContentType, videoLink }) {
+async function createMessageLog({ user, contactInfo, correspondents = [], sharedSMSLogContent, authHeader, message, messages = [], additionalSubmission, recordingLink, faxDocLink, faxDownloadLink, imageLink, imageDownloadLink, imageContentType, videoLink }) {
     let extraDataTracking = {};
     let logBody = '';
     let logSubject = '';
@@ -825,7 +916,7 @@ async function createMessageLog({ user, contactInfo, correspondents = [], shared
                         messageSubject = `[Message]: ${messageSubject ?? 'N/A'}\n[Link - failed to upload]: ${imageDownloadLink}`;
                     }
                 }
-                logSubject = `SMS conversation with ${contactInfo.name} - ${moment(message.creationTime).utcOffset(Number(user.timezoneOffset)).format('MM/DD/YYYY')}`;
+                logSubject = sharedSMSLogContent?.subject ?? `SMS conversation with ${contactInfo.name} - ${moment(message.creationTime).utcOffset(Number(user.timezoneOffset)).format('MM/DD/YYYY')}`;
                 logBody =
                     '\nConversation summary\n' +
                     `${moment(message.creationTime).utcOffset(Number(user.timezoneOffset)).format('dddd, MMMM DD, YYYY')}\n` +
@@ -878,6 +969,7 @@ async function createMessageLog({ user, contactInfo, correspondents = [], shared
     if (additionalSubmission && additionalSubmission.matters) {
         postBody.data['matter'] = { id: additionalSubmission.matters };
     }
+
     const addLogRes = await axios.post(
         `https://${user.hostname}/api/v4/communications.json`,
         postBody,
@@ -885,15 +977,20 @@ async function createMessageLog({ user, contactInfo, correspondents = [], shared
             headers: { 'Authorization': authHeader }
         });
     // Create SMS time entry if SMS time tracking is enabled
-    if (user.userSettings?.smsTimeTrackingEnabled?.value && message.direction === 'Outbound') {
+    const aggregatedSms = aggregateOutboundSmsMessages({ message, messages });
+    if (user.userSettings?.smsTimeTrackingEnabled?.value && aggregatedSms) {
         try {
-            const { billableTimeSeconds, nonBillable } = calculateSmsTimeEntry({ message, user });
+            const { message: timeEntryMessage, messageCount } = aggregatedSms;
+            const { billableTimeSeconds, nonBillable } = calculateSmsTimeEntry({
+                message: timeEntryMessage,
+                user
+            });
             const timeEntryBody: any = {
                 data: {
                     type: "TimeEntry",
-                    date: moment(message.creationTime).format('YYYY-MM-DD'),
+                    date: moment(timeEntryMessage.creationTime).format('YYYY-MM-DD'),
                     quantity: billableTimeSeconds,
-                    note: `SMS message with ${contactInfo.name} sent on ${moment(message.creationTime).utcOffset(Number(user.timezoneOffset)).format('MM/DD/YYYY')} at ${moment(message.creationTime).utcOffset(Number(user.timezoneOffset)).format('HH:mm:ss')}`,
+                    note: `${messageCount > 1 ? `${messageCount} selected SMS messages` : 'SMS message'} with ${contactInfo.name} sent on ${moment(timeEntryMessage.creationTime).utcOffset(Number(user.timezoneOffset)).format('MM/DD/YYYY')} at ${moment(timeEntryMessage.creationTime).utcOffset(Number(user.timezoneOffset)).format('HH:mm:ss')}`,
                     communication: {
                         id: addLogRes.data.data.id
                     },
@@ -998,15 +1095,20 @@ async function updateMessageLog({ user, contactInfo, sharedSMSLogContent, existi
             headers: { 'Authorization': authHeader }
         });
     // Create SMS time entry if SMS time tracking is enabled
-    if (user.userSettings?.smsTimeTrackingEnabled?.value && message.direction === 'Outbound') {
+    const aggregatedSms = aggregateOutboundSmsMessages({ message });
+    if (user.userSettings?.smsTimeTrackingEnabled?.value && aggregatedSms) {
         try {
-            const { billableTimeSeconds, nonBillable } = calculateSmsTimeEntry({ message, user });
+            const { message: timeEntryMessage } = aggregatedSms;
+            const { billableTimeSeconds, nonBillable } = calculateSmsTimeEntry({
+                message: timeEntryMessage,
+                user
+            });
             const timeEntryBody: any = {
                 data: {
                     type: "TimeEntry",
-                    date: moment(message.creationTime).format('YYYY-MM-DD'),
+                    date: moment(timeEntryMessage.creationTime).format('YYYY-MM-DD'),
                     quantity: billableTimeSeconds,
-                    note: `SMS message with ${contactInfo.name} sent on ${moment(message.creationTime).utcOffset(Number(user.timezoneOffset)).format('MM/DD/YYYY')} at ${moment(message.creationTime).utcOffset(Number(user.timezoneOffset)).format('HH:mm:ss')}`,
+                    note: `SMS message with ${contactInfo.name} sent on ${moment(timeEntryMessage.creationTime).utcOffset(Number(user.timezoneOffset)).format('MM/DD/YYYY')} at ${moment(timeEntryMessage.creationTime).utcOffset(Number(user.timezoneOffset)).format('HH:mm:ss')}`,
                     communication: {
                         id: existingClioLogId
                     },
@@ -1228,7 +1330,31 @@ async function listAppointments({ user, authHeader, range, mineOnly }) {
             attendees
         };
     });
-    return { appointments };
+
+    const hasCustomRange = range
+        && typeof range === 'object'
+        && !Array.isArray(range)
+        && typeof range.startDate === 'string'
+        && typeof range.endDate === 'string';
+    if (!hasCustomRange) {
+        return { appointments };
+    }
+
+    const rangeStart = moment.utc(range.startDate).startOf('day');
+    const rangeEnd = moment.utc(range.endDate).endOf('day');
+    if (!rangeStart.isValid() || !rangeEnd.isValid()) {
+        return { appointments };
+    }
+
+    return {
+        appointments: appointments.filter(appointment => {
+            if (!appointment.startTimeUtc) return false;
+            const appointmentStart = moment.utc(appointment.startTimeUtc);
+            return appointmentStart.isValid()
+                && appointmentStart.valueOf() >= rangeStart.valueOf()
+                && appointmentStart.valueOf() <= rangeEnd.valueOf();
+        })
+    };
 }
 
 async function createAppointment({ user, authHeader, payload }) {
@@ -1287,6 +1413,20 @@ async function createAppointment({ user, authHeader, payload }) {
 }
 
 async function updateAppointment({ user, authHeader, appointmentId, patchBody }) {
+    const hasPatchField = (field) => Object.prototype.hasOwnProperty.call(patchBody ?? {}, field);
+    const hasSupportedMutation = ['title', 'summary', 'startTimeUtc', 'startTime', 'contacts']
+        .some(hasPatchField);
+    if (hasPatchField('status') && !hasSupportedMutation) {
+        return {
+            successful: false,
+            returnMessage: {
+                message: 'Clio does not support appointment status changes.',
+                messageType: 'warning',
+                ttl: 5000
+            }
+        };
+    }
+
     const existing = await getCalendarEntryById({ user, authHeader, appointmentId });
     if (!existing) {
         return {
@@ -1301,9 +1441,12 @@ async function updateAppointment({ user, authHeader, appointmentId, patchBody })
 
     const existingAttendees = existing?.attendees ?? [];
 
-    const startAt = patchBody?.startTimeUtc ?? patchBody?.startTime ?? null;
+    const hasStartUpdate = hasPatchField('startTimeUtc') || hasPatchField('startTime');
+    const startAt = hasStartUpdate ? patchBody?.startTimeUtc ?? patchBody?.startTime ?? null : null;
     const durationMinutes = Number(patchBody?.durationMinutes ?? 0);
-    const endAt = startAt ? moment.utc(startAt).add(durationMinutes, 'minutes').toISOString() : null;
+    const endAt = hasStartUpdate && startAt
+        ? moment.utc(startAt).add(durationMinutes, 'minutes').toISOString()
+        : null;
 
     const toAttendee = (id) => {
         const n = typeof id === 'number' ? id : Number(id);
@@ -1311,7 +1454,7 @@ async function updateAppointment({ user, authHeader, appointmentId, patchBody })
         return { id: n, type: 'Contact' };
     };
 
-    const hasAttendeeUpdate = Array.isArray(patchBody?.contacts);
+    const hasAttendeeUpdate = hasPatchField('contacts') && Array.isArray(patchBody?.contacts);
 
     const attendees = (() => {
         if (!hasAttendeeUpdate) return [];
@@ -1354,15 +1497,13 @@ async function updateAppointment({ user, authHeader, appointmentId, patchBody })
             return true;
         });
     })();
-    const updateBody = {
-        data: {
-            summary: patchBody?.title ?? '',
-            description: patchBody?.summary ?? '',
-            start_at: startAt,
-            end_at: endAt,
-            ...(hasAttendeeUpdate ? { attendees } : {})
-        }
+    const updateData = {
+        ...(hasPatchField('title') ? { summary: patchBody.title } : {}),
+        ...(hasPatchField('summary') ? { description: patchBody.summary } : {}),
+        ...(hasStartUpdate ? { start_at: startAt, end_at: endAt } : {}),
+        ...(hasAttendeeUpdate ? { attendees } : {})
     };
+    const updateBody = { data: updateData };
 
     const updateResponseBody = await axios.patch(
         `https://${user.hostname}/api/v4/calendar_entries/${appointmentId}.json`,
@@ -1389,11 +1530,18 @@ async function refreshAppointment({ user, authHeader, appointmentId }) {
 
 
 async function cancelAppointment({ user, authHeader, appointmentId }) {
-    const cancelResponseBody = await axios.delete(
+    await axios.delete(
         `https://${user.hostname}/api/v4/calendar_entries/${appointmentId}.json`,
         { headers: { 'Authorization': authHeader } }
     );
-    return { appointment: normalizeCalendarEntryToAppointment(cancelResponseBody?.data?.data) };
+    return {
+        successful: true,
+        returnMessage: {
+            message: 'Appointment cancelled successfully.',
+            messageType: 'success',
+            ttl: 5000
+        }
+    };
 }
 
 /**
@@ -1532,6 +1680,7 @@ exports.findContact = findContact;
 exports.createContact = createContact;
 exports.unAuthorize = unAuthorize;
 exports.findContactWithName = findContactWithName;
+// exports.getContactWidget = getContactWidget;
 exports.getLogFormatType = getLogFormatType;
 exports.listAppointments = listAppointments;
 exports.createAppointment = createAppointment;
@@ -1539,4 +1688,4 @@ exports.updateAppointment = updateAppointment;
 exports.refreshAppointment = refreshAppointment;
 exports.cancelAppointment = cancelAppointment;
 
-export {};
+export { };

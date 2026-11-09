@@ -1,27 +1,24 @@
-# App Connect and HighLevel
-
-!!! info "Requires App Connect 2.0"
-    This integration is only available in [App Connect 2.0](../2.0/index.md). Make sure you have the latest version installed before getting started.
+# GoHighLevel by Loyally
 
 HighLevel is the all-in-one sales & marketing platform that agencies can white-label and resell to their clients. RingCentral supports HighLevel via a trusted third-party vendor and Premium Partner [Loyally](https://loyally.eu/).
 
 !!! money "As a third-party integration, the HighLevel integration comes at an additional cost"
 
-!!! warning "The HighLevel connector is currently in beta. If you experience any diffculty, please reach out via the [App Connect community](https://community.ringcentral.com/groups/app-connect-22)"
+<iframe width="560" height="315" src="https://www.youtube.com/embed/AAJbmt-CFDI?si=BjLdBYXiqRaaVXa-" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
 
-## Sign-up for the Beta
+## Setup and configuration
 
-The GoHighLevel integration will be a paid integration. For that reason, access to the beta currently requires people to sign-up with Loyally. Please contact Loyally to join the beta now. 
+### Sign up for HighLevel
 
-[Sign-up for HighLevel Beta](https://buy.stripe.com/9B614n1OBgat8d701LdUY0X){ .md-button .md-button--primary }
+The GoHighLevel integration is a paid integration. Sign up with Loyally to get started. 
 
-## Install the extension
+[Purchase the Connector](https://buy.stripe.com/9B614n1OBgat8d701LdUY0X){ .md-button .md-button--primary }
+
+### Install the extension
 
 If you have not already done so, begin by [installing App Connect](../getting-started.md) from the Chrome web store. 
 
-## Setup the extension
-
-<iframe width="560" height="315" src="https://www.youtube.com/embed/AAJbmt-CFDI?si=BjLdBYXiqRaaVXa-" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+### Connect to HighLevel
 
 Once the App Connect extension has been installed, follow these steps to setup and configure the extension for Freshdesk. 
 
@@ -31,7 +28,7 @@ Once the App Connect extension has been installed, follow these steps to setup a
 
 3. Navigate to the Settings screen in App Connect, and find the option labeled "Freshdesk."
 
-    ![Connect to HighLevel](../img/highlevel-connect.png){ .mw-300 }
+    ![Connect to HighLevel](../img/crm-highlevel-connect.png){ .mw-300 }
 
 4. Click the "Connect" button. 
 
@@ -53,3 +50,7 @@ And with that, you will be connected to HighLevel and ready to begin using the i
 ### Automated call logging
 
 <iframe width="560" height="315" src="https://www.youtube.com/embed/gq7ru9Fx8Rs?si=JStLkTshem7vChcd" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+
+## Troubleshooting
+
+- [I completed authorization but see "Could not load user information"](../troubleshooting/gohighlevel-could-not-load-user-information.md)

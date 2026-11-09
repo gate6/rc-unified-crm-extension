@@ -6,9 +6,14 @@ const jwt = require('@app-connect/core/lib/jwt');
 const { UserModel } = require('@app-connect/core/models/userModel');
 const { CallLogModel } = require('@app-connect/core/models/callLogModel');
 const { AccountDataModel } = require('@app-connect/core/models/accountDataModel');
-const { Lock } = require('@app-connect/core/models/dynamo/lockSchema');
+const {
+  practicalContacts,
+  practicalAgents,
+  practicalNotes,
+  buildPracticalCall,
+} = require('./support/practicalData');
 
-describe('App Connect Server E2E smoke', () => {
+describe('App Connect App-level E2E smoke', () => {
   const platform = 'pipedrive';
   const userId = '12345-pipedrive-e2e';
   const rcAccountId = 'e2e-rc-account';
@@ -191,19 +196,6 @@ describe('App Connect Server E2E smoke', () => {
     await seedPipedriveUser();
     await seedBullhornUser();
     await seedClioUser();
-  }
-
-  async function withMockedBullhornLock(callback) {
-    const lockDelete = jest.fn().mockResolvedValue({});
-    const lockCreateSpy = jest.spyOn(Lock, 'create').mockResolvedValue({ delete: lockDelete });
-    const lockGetSpy = jest.spyOn(Lock, 'get').mockResolvedValue(null);
-
-    try {
-      return await callback({ lockCreateSpy, lockDelete });
-    } finally {
-      lockCreateSpy.mockRestore();
-      lockGetSpy.mockRestore();
-    }
   }
 
   async function cleanE2EData() {
@@ -518,6 +510,17 @@ describe('App Connect Server E2E smoke', () => {
         commentActionList: ['Call', 'Email'],
       }, bullhornRateLimitHeaders);
 
+    const statusMetadataScopes = [
+      ['Lead', 'New', 'New'],
+      ['Candidate', 'Submitted', 'Submitted'],
+      ['ClientContact', 'Active', 'Active'],
+    ].map(([entity, value, label]) => nock(bullhornRestBaseUrl)
+      .get(`${bullhornRestPath}/meta/${entity}`)
+      .query({ fields: 'status' })
+      .reply(200, {
+        fields: [{ name: 'status', options: [{ value, label }] }],
+      }, bullhornRateLimitHeaders));
+
     let bullhornContactSearchBody;
     const contactSearchScope = nock(bullhornRestBaseUrl)
       .post(`${bullhornRestPath}/search/ClientContact`, body => {
@@ -569,6 +572,7 @@ describe('App Connect Server E2E smoke', () => {
     expect(bullhornContactSearchBody.query).toContain('4155552345');
     expect(pingContactScope.isDone()).toBe(true);
     expect(actionListScope.isDone()).toBe(true);
+    expect(statusMetadataScopes.every(scope => scope.isDone())).toBe(true);
     expect(contactSearchScope.isDone()).toBe(true);
     expect(candidateSearchScope.isDone()).toBe(true);
     expect(leadSearchScope.isDone()).toBe(true);
@@ -768,108 +772,6 @@ describe('App Connect Server E2E smoke', () => {
     expect(getBeforeUpdateScope.isDone()).toBe(true);
     expect(updateNoteScope.isDone()).toBe(true);
     expect(nock.pendingMocks()).toEqual([]);
-  });
-
-  test('refreshes an expiring Bullhorn session before a contact lookup', async () => {
-    const refreshPhoneNumber = '+14155556543';
-
-    const expiredPingScope = nock(bullhornRestBaseUrl)
-      .get(`${bullhornRestPath}/ping`)
-      .reply(200, {
-        sessionExpires: Date.now() - 1000,
-      }, bullhornRateLimitHeaders);
-
-    const refreshTokenScope = nock('https://auth.bullhornstaffing.com')
-      .post('/oauth/token')
-      .query(true)
-      .reply(200, {
-        access_token: 'e2e-bullhorn-refreshed-access-token',
-        refresh_token: 'e2e-bullhorn-refreshed-refresh-token',
-        expires_in: 3600,
-      });
-
-    const loginScope = nock(bullhornRestBaseUrl)
-      .post('/login')
-      .query(true)
-      .reply(200, {
-        BhRestToken: 'e2e-bh-refreshed-rest-token',
-        restUrl: bullhornRestUrl,
-      });
-
-    const actionListScope = nock(bullhornRestBaseUrl)
-      .matchHeader('BhRestToken', 'e2e-bh-refreshed-rest-token')
-      .get(`${bullhornRestPath}/settings/commentActionList`)
-      .reply(200, {
-        commentActionList: ['Call'],
-      }, bullhornRateLimitHeaders);
-
-    const contactSearchScope = nock(bullhornRestBaseUrl)
-      .matchHeader('BhRestToken', 'e2e-bh-refreshed-rest-token')
-      .post(`${bullhornRestPath}/search/ClientContact`)
-      .query(true)
-      .reply(200, {
-        data: [{
-          id: 711,
-          name: 'Refreshed Bullhorn Contact',
-          email: 'refreshed-bullhorn-contact@example.test',
-          phone: refreshPhoneNumber,
-          dateAdded: new Date('2026-01-02T03:04:05.000Z').getTime(),
-          dateLastModified: new Date('2026-01-02T04:04:05.000Z').getTime(),
-          dateLastVisit: new Date('2026-01-02T05:04:05.000Z').getTime(),
-        }],
-      }, bullhornRateLimitHeaders);
-
-    const candidateSearchScope = nock(bullhornRestBaseUrl)
-      .matchHeader('BhRestToken', 'e2e-bh-refreshed-rest-token')
-      .post(`${bullhornRestPath}/search/Candidate`)
-      .query(true)
-      .reply(200, { data: [] }, bullhornRateLimitHeaders);
-
-    const leadSearchScope = nock(bullhornRestBaseUrl)
-      .matchHeader('BhRestToken', 'e2e-bh-refreshed-rest-token')
-      .post(`${bullhornRestPath}/search/Lead`)
-      .query(true)
-      .reply(200, { data: [] }, bullhornRateLimitHeaders);
-
-    await withMockedBullhornLock(async ({ lockCreateSpy, lockDelete }) => {
-      const contact = await client.get('/contact', {
-        params: {
-          jwtToken: bullhornJwtToken,
-          phoneNumber: refreshPhoneNumber,
-          isExtension: 'false',
-        },
-      });
-
-      expect(contact.status).toBe(200);
-      expect(contact.data.successful).toBe(true);
-      expect(contact.data.contact[0]).toMatchObject({
-        id: 711,
-        name: 'Refreshed Bullhorn Contact',
-        type: 'Contact',
-      });
-      expect(lockCreateSpy).toHaveBeenCalledWith({
-        userId: bullhornUserId,
-        ttl: expect.any(Number),
-      }, {
-        overwrite: false,
-      });
-      expect(lockDelete).toHaveBeenCalled();
-      expect(expiredPingScope.isDone()).toBe(true);
-      expect(refreshTokenScope.isDone()).toBe(true);
-      expect(loginScope.isDone()).toBe(true);
-      expect(actionListScope.isDone()).toBe(true);
-      expect(contactSearchScope.isDone()).toBe(true);
-      expect(candidateSearchScope.isDone()).toBe(true);
-      expect(leadSearchScope.isDone()).toBe(true);
-
-      const refreshedUser = await UserModel.findByPk(bullhornUserId);
-      expect(refreshedUser).toMatchObject({
-        accessToken: 'e2e-bullhorn-refreshed-access-token',
-        refreshToken: 'e2e-bullhorn-refreshed-refresh-token',
-      });
-      expect(refreshedUser.platformAdditionalInfo.bhRestToken).toBe('e2e-bh-refreshed-rest-token');
-      expect(nock.pendingMocks()).toEqual([]);
-    });
   });
 
   test('completes a Clio contact-to-call-log HTTP flow', async () => {
@@ -1146,6 +1048,244 @@ describe('App Connect Server E2E smoke', () => {
     expect(getBeforeUpdateCommunicationScope.isDone()).toBe(true);
     expect(getBeforeUpdateContactScope.isDone()).toBe(true);
     expect(updateCommunicationScope.isDone()).toBe(true);
+    expect(nock.pendingMocks()).toEqual([]);
+  });
+
+  test('logs a practical inbound Pipedrive renewal without optional recording or disposition data', async () => {
+    const renewalSessionId = 'e2e-pipedrive-renewal-session';
+    const renewalTelephonySessionId = 'e2e-pipedrive-renewal-telephony-session';
+    const renewalContactId = 1101;
+    const logInfo = buildPracticalCall({
+      id: 'e2e-pipedrive-renewal-call',
+      sessionId: renewalSessionId,
+      telephonySessionId: renewalTelephonySessionId,
+      extensionNumber,
+      contact: practicalContacts.renewalCustomer,
+      agent: practicalAgents.accountManager,
+      duration: 487,
+      customSubject: 'Annual service renewal follow-up',
+    });
+
+    const personScope = nock(providerBaseUrl)
+      .get(`/api/v2/persons/${renewalContactId}`)
+      .reply(200, { data: { org_id: null } }, rateLimitHeaders);
+
+    const activityTypesScope = nock(providerBaseUrl)
+      .get('/v1/activityTypes')
+      .reply(200, {
+        data: [{ name: 'Call', key_string: 'call', active_flag: true }],
+      }, rateLimitHeaders);
+
+    let createdActivityBody;
+    const createActivityScope = nock(providerBaseUrl)
+      .post('/api/v2/activities', body => {
+        createdActivityBody = body;
+        return true;
+      })
+      .reply(201, { data: { id: 1401 } }, rateLimitHeaders);
+
+    const createLog = await client.post('/callLog', {
+      logInfo,
+      contactId: renewalContactId,
+      contactName: practicalContacts.renewalCustomer.name,
+      contactType: 'contact',
+      note: practicalNotes.renewalFollowUp,
+    }, {
+      params: { jwtToken },
+      headers: {
+        'rc-account-id': 'e2e-hashed-account',
+        'rc-extension-id': 'e2e-hashed-extension',
+      },
+    });
+
+    expect(createLog.status).toBe(200);
+    expect(createLog.data).toMatchObject({
+      successful: true,
+      logId: 1401,
+    });
+    expect(logInfo).not.toHaveProperty('recording');
+    expect(createdActivityBody).toMatchObject({
+      owner_id: 12345,
+      subject: 'Annual service renewal follow-up',
+      duration: '00:09',
+      deal_id: '',
+      done: true,
+      type: 'call',
+      participants: [{ person_id: renewalContactId, primary: true }],
+    });
+    expect(createdActivityBody).not.toHaveProperty('lead_id');
+    expect(createdActivityBody).not.toHaveProperty('org_id');
+    expect(createdActivityBody.note).toContain(practicalNotes.renewalFollowUp);
+    expect(createdActivityBody.note).not.toContain('Call recording link');
+
+    const persistedCallLog = await CallLogModel.findOne({
+      where: { sessionId: renewalSessionId, userId },
+    });
+    expect(persistedCallLog).toMatchObject({
+      id: renewalTelephonySessionId,
+      sessionId: renewalSessionId,
+      extensionNumber,
+      platform,
+      thirdPartyLogId: '1401',
+      userId,
+      contactId: String(renewalContactId),
+    });
+    expect(personScope.isDone()).toBe(true);
+    expect(activityTypesScope.isDone()).toBe(true);
+    expect(createActivityScope.isDone()).toBe(true);
+    expect(nock.pendingMocks()).toEqual([]);
+  });
+
+  test('logs a practical Bullhorn recruiting call against a Candidate with a Unicode name', async () => {
+    const candidateSessionId = 'e2e-bullhorn-candidate-session';
+    const candidateTelephonySessionId = 'e2e-bullhorn-candidate-telephony-session';
+    const candidateId = 1701;
+    const candidate = practicalContacts.recruitingCandidate;
+    const logInfo = buildPracticalCall({
+      id: 'e2e-bullhorn-candidate-call',
+      sessionId: candidateSessionId,
+      telephonySessionId: candidateTelephonySessionId,
+      extensionNumber: bullhornExtensionNumber,
+      contact: candidate,
+      agent: practicalAgents.accountManager,
+      duration: 720,
+      customSubject: `Warehouse supervisor interview with ${candidate.name}`,
+    });
+
+    const pingScope = nock(bullhornRestBaseUrl)
+      .get(`${bullhornRestPath}/ping`)
+      .reply(200, {
+        sessionExpires: Date.now() + 60 * 60 * 1000,
+      }, bullhornRateLimitHeaders);
+
+    let createdNoteBody;
+    const createNoteScope = nock(bullhornRestBaseUrl)
+      .put(`${bullhornRestPath}/entity/Note`, body => {
+        createdNoteBody = body;
+        return true;
+      })
+      .reply(200, { changedEntityId: 1801 }, bullhornRateLimitHeaders);
+
+    const createLog = await client.post('/callLog', {
+      logInfo,
+      contactId: candidateId,
+      contactName: candidate.name,
+      contactType: 'Candidate',
+      note: practicalNotes.recruitingFollowUp,
+      additionalSubmission: { noteActions: 'Interview' },
+    }, {
+      params: { jwtToken: bullhornJwtToken },
+      headers: {
+        'rc-account-id': 'e2e-bullhorn-hashed-account',
+        'rc-extension-id': 'e2e-bullhorn-hashed-extension',
+      },
+    });
+
+    expect(createLog.status).toBe(200);
+    expect(createLog.data).toMatchObject({
+      successful: true,
+      logId: 1801,
+    });
+    expect(createdNoteBody).toMatchObject({
+      personReference: {
+        id: candidateId,
+        personSubtype: 'Candidate',
+      },
+      action: 'Interview',
+      externalID: candidateSessionId,
+      minutesSpent: 12,
+    });
+    expect(createdNoteBody.comments).toContain(candidate.name);
+    expect(createdNoteBody.comments).toContain(practicalNotes.recruitingFollowUp);
+
+    const persistedCallLog = await CallLogModel.findOne({
+      where: { sessionId: candidateSessionId, userId: bullhornUserId },
+    });
+    expect(persistedCallLog).toMatchObject({
+      id: candidateTelephonySessionId,
+      sessionId: candidateSessionId,
+      extensionNumber: bullhornExtensionNumber,
+      platform: bullhornPlatform,
+      thirdPartyLogId: '1801',
+      userId: bullhornUserId,
+      contactId: String(candidateId),
+    });
+    expect(pingScope.isDone()).toBe(true);
+    expect(createNoteScope.isDone()).toBe(true);
+    expect(nock.pendingMocks()).toEqual([]);
+  });
+
+  test('logs a practical outbound Clio no-answer call with zero duration and no matter', async () => {
+    const noAnswerSessionId = 'e2e-clio-international-no-answer-session';
+    const noAnswerTelephonySessionId = 'e2e-clio-international-no-answer-telephony-session';
+    const internationalContactId = 1901;
+    const internationalContact = practicalContacts.internationalProspect;
+    const logInfo = buildPracticalCall({
+      id: 'e2e-clio-international-no-answer-call',
+      sessionId: noAnswerSessionId,
+      telephonySessionId: noAnswerTelephonySessionId,
+      extensionNumber: clioExtensionNumber,
+      direction: 'Outbound',
+      contact: internationalContact,
+      agent: practicalAgents.accountManager,
+      duration: 0,
+      result: 'No Answer',
+      customSubject: `International follow-up with ${internationalContact.name}`,
+    });
+
+    let communicationBody;
+    const createCommunicationScope = nock(clioProviderBaseUrl)
+      .post('/api/v4/communications.json', body => {
+        communicationBody = body;
+        return true;
+      })
+      .reply(201, { data: { id: 2001 } }, rateLimitHeaders);
+
+    const createLog = await client.post('/callLog', {
+      logInfo,
+      contactId: internationalContactId,
+      contactName: internationalContact.name,
+      contactType: 'Person',
+      note: practicalNotes.noAnswer,
+    }, {
+      params: { jwtToken: clioJwtToken },
+      headers: {
+        'rc-account-id': 'e2e-clio-hashed-account',
+        'rc-extension-id': 'e2e-clio-hashed-extension',
+      },
+    });
+
+    expect(createLog.status).toBe(200);
+    expect(createLog.data).toMatchObject({
+      successful: true,
+      logId: 2001,
+    });
+    expect(logInfo).not.toHaveProperty('recording');
+    expect(communicationBody.data).toMatchObject({
+      subject: `International follow-up with ${internationalContact.name}`,
+      type: 'PhoneCommunication',
+      senders: [{ id: '67890', type: 'User' }],
+      receivers: [{ id: internationalContactId, type: 'Contact' }],
+    });
+    expect(communicationBody.data).not.toHaveProperty('matter');
+    expect(communicationBody.data.body).toContain(practicalNotes.noAnswer);
+    expect(communicationBody.data.body).toContain('- Duration: 0 seconds');
+    expect(communicationBody.data.body).toContain('- Result: No Answer');
+    expect(communicationBody.data.body).not.toContain('Call recording link');
+
+    const persistedCallLog = await CallLogModel.findOne({
+      where: { sessionId: noAnswerSessionId, userId: clioUserId },
+    });
+    expect(persistedCallLog).toMatchObject({
+      id: noAnswerTelephonySessionId,
+      sessionId: noAnswerSessionId,
+      extensionNumber: clioExtensionNumber,
+      platform: clioPlatform,
+      thirdPartyLogId: '2001',
+      userId: clioUserId,
+      contactId: String(internationalContactId),
+    });
+    expect(createCommunicationScope.isDone()).toBe(true);
     expect(nock.pendingMocks()).toEqual([]);
   });
 });

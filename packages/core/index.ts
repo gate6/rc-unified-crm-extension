@@ -25,6 +25,7 @@ import type {
     ManagedAuthOptionsResponse,
     ManagedAuthUpdateRequest,
     ManagedOAuthStateResponse,
+    MessageLogMatchResponse,
     MessageLogResponse,
     PluginMutationResponse,
     PluginRegisterRequest,
@@ -44,6 +45,7 @@ import {
     AppointmentRangeSchema,
     AppointmentRecordResponseSchema,
     AppointmentStatusRequestSchema,
+    MessageLogMatchRequestSchema,
 } from './contracts';
 
 const express = /** @type {any} */ (require('express'));
@@ -78,11 +80,13 @@ const connectorRegistry = /** @type {any} */ (require('./connector/registry'));
 const calldown = /** @type {any} */ (require('./handlers/calldown'));
 const mcpHandler = /** @type {any} */ (require('./mcp/mcpHandler'));
 const logger = /** @type {any} */ (require('./lib/logger'));
+const { CRM_ERROR_CODE } = require('./lib/constants');
 const { DebugTracer } = /** @type {any} */ (require('./lib/debugTracer'));
 const s3ErrorLogReport = /** @type {any} */ (require('./lib/s3ErrorLogReport'));
 const pluginCore = /** @type {any} */ (require('./handlers/plugin'));
 const { sequelize } = /** @type {any} */ (require('./models/sequelize'));
 const { runCallLogsSchemaMigration } = /** @type {any} */ (require('./lib/migrateCallLogsSchema'));
+const { migrateMessageLogsSchema } = /** @type {any} */ (require('./lib/migrateMessageLogsSchema'));
 const { handleDatabaseError } = /** @type {any} */ (require('./lib/errorHandler'));
 const { updateAuthSession } = /** @type {any} */ (require('./lib/authSession'));
 const managedAuthCore = /** @type {any} */ (require('./handlers/managedAuth'));
@@ -131,6 +135,7 @@ async function initDB() {
         await LlmSessionModel.sync();
         await CallLogModel.sync();
         await MessageLogModel.sync();
+        await migrateMessageLogsSchema(sequelize);
         await AdminConfigModel.sync();
         await CacheModel.sync();
         await CallDownListModel.sync();
@@ -188,7 +193,7 @@ function wrapDebugResponse(tracer: any, payload: any) {
     return payload;
 }
 
-const CRM_SESSION_REVOKED_ERROR_CODE = 'CRM_SESSION_REVOKED';
+const CRM_SESSION_REVOKED_ERROR_CODE = CRM_ERROR_CODE.SESSION_REVOKED;
 
 function sendCrmSessionRevokeResponse(res: any, tracer: any, payload: Record<string, unknown>) {
     return res.status(401).send(wrapDebugResponse(tracer, {
@@ -373,6 +378,7 @@ function createCoreRouter() {
                     unAuthorize: !!platformModule.unAuthorize,
                     upsertCallDisposition: !!platformModule.upsertCallDisposition,
                     findContactWithName: !!platformModule.findContactWithName,
+                    getContactWidget: !!platformModule.getContactWidget,
                     getUserList: !!platformModule.getUserList,
                     getManagedAuthOptions: !!platformModule.getManagedAuthOptions,
                     getLicenseStatus: !!platformModule.getLicenseStatus,
@@ -749,11 +755,11 @@ function createCoreRouter() {
                 res.status(400).send(wrapDebugResponse(tracer, 'Missing managed auth field'));
                 return;
             }
-            const { isValidated, rcAccountId } = await adminCore.validateAdminRole({
+            const { rcAccountId } = await adminCore.validateRcUserToken({
                 rcAccessToken: getRcAccessTokenFromRequest(req),
             });
-            if (!isValidated) {
-                res.status(403).send(wrapDebugResponse(tracer, 'Admin validation failed'));
+            if (!rcAccountId) {
+                res.status(403).send(wrapDebugResponse(tracer, 'RingCentral user validation failed'));
                 return;
             }
             const options: ManagedAuthOptionsResponse = await managedAuthCore.getManagedAuthOptions({
@@ -1494,15 +1500,10 @@ function createCoreRouter() {
             }
             let rcAccountId = null;
             let rcExtensionId = null;
-            let canPersistManagedAuth = false;
             if (rcAccessToken) {
                 const rcUserTokenResult = await adminCore.validateRcUserToken({ rcAccessToken });
                 rcAccountId = rcUserTokenResult.rcAccountId;
                 rcExtensionId = rcUserTokenResult.rcExtensionId;
-                if (additionalInfo && typeof additionalInfo === 'object' && Object.keys(additionalInfo).length > 0) {
-                    const adminValidation = await adminCore.validateAdminRole({ rcAccessToken });
-                    canPersistManagedAuth = !!adminValidation?.isValidated;
-                }
             }
             const { userInfo, returnMessage } = await authCore.onApiKeyLogin({
                 platform,
@@ -1514,7 +1515,6 @@ function createCoreRouter() {
                 devRcAccountId,
                 connectorId,
                 isPrivate,
-                canPersistManagedAuth,
                 hashedRcExtensionId: hashedExtensionId,
                 additionalInfo
             });
@@ -1647,7 +1647,7 @@ function createCoreRouter() {
                 }
                 const { id: userId, platform } = decodedToken;
                 platformName = platform;
-                const { successful, returnMessage, contact, extraDataTracking, isRevokeUserSession } = await contactCore.findContact({
+                const { successful, returnMessage, contact, extraDataTracking, isRevokeUserSession, errorCode } = await contactCore.findContact({
                     platform,
                     userId,
                     phoneNumber: req.query.phoneNumber.replace(' ', '+'),
@@ -1661,8 +1661,13 @@ function createCoreRouter() {
                     success = false;
                 }
                 else {
-                    tracer?.trace('findContact:result', { successful, returnMessage, contact });
-                    res.status(200).send(wrapDebugResponse(tracer, { successful, returnMessage, contact }));
+                    tracer?.trace('findContact:result', { successful, returnMessage, contact, errorCode });
+                    res.status(200).send(wrapDebugResponse(tracer, {
+                        successful,
+                        returnMessage,
+                        contact,
+                        ...(errorCode ? { errorCode } : {})
+                    }));
                     if (successful) {
                         const nonNewContact = contact?.filter(c => !c.isNewContact) ?? [];
                         resultCount = nonNewContact.length;
@@ -2492,7 +2497,7 @@ function createCoreRouter() {
                 }
                 const { id: userId, platform } = decodedToken;
                 platformName = platform;
-                const { successful, logs, returnMessage, extraDataTracking, isRevokeUserSession } = await logCore.getCallLog({
+                const { successful, logs, returnMessage, extraDataTracking, isRevokeUserSession, errorCode } = await logCore.getCallLog({
                     userId,
                     sessionIds: req.query.sessionIds,
                     extensionNumber: req.query.extensionNumber,
@@ -2505,7 +2510,12 @@ function createCoreRouter() {
                     success = false;
                 }
                 else {
-                    res.status(200).send(wrapDebugResponse(tracer, { successful, logs, returnMessage }));
+                    res.status(200).send(wrapDebugResponse(tracer, {
+                        successful,
+                        logs,
+                        returnMessage,
+                        ...(errorCode ? { errorCode } : {})
+                    }));
                     success = true;
                     if (extraDataTracking) {
                         extraData = extraDataTracking;
@@ -2751,6 +2761,83 @@ function createCoreRouter() {
             eventAddedVia
         });
     });
+    router.post('/messageLog/match', async function (req, res) {
+        const requestStartTime = new Date().getTime();
+        const tracer = req.headers['is-debug'] === 'true' ? DebugTracer.fromRequest(req) : null;
+        tracer?.trace('matchMessageLog:start', {
+            conversationId: req.body?.conversationId,
+            messageIdsCount: Array.isArray(req.body?.messageIds) ? req.body.messageIds.length : undefined,
+        });
+        let platformName = null;
+        let success = false;
+        let extraData: any = {};
+        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        try {
+            const jwtToken = req.jwtToken || req.query.jwtToken;
+            if (jwtToken) {
+                const decodedToken = jwt.decodeJwt(jwtToken);
+                if (!decodedToken) {
+                    tracer?.trace('matchMessageLog:invalidToken', {});
+                    res.status(400).send(wrapDebugResponse(tracer, 'Please go to Settings and authorize CRM platform'));
+                    return;
+                }
+                const parsedBody = MessageLogMatchRequestSchema.safeParse(req.body ?? {});
+                if (!parsedBody.success) {
+                    tracer?.trace('matchMessageLog:invalidBody', { issues: parsedBody.error.issues });
+                    extraData.statusCode = 400;
+                    res.status(400).send(wrapDebugResponse(tracer, {
+                        successful: false,
+                        returnMessage: {
+                            message: 'Invalid message log match request',
+                            messageType: 'warning',
+                        },
+                    }));
+                    return;
+                }
+                const { id: userId, platform } = decodedToken;
+                platformName = platform;
+                const { conversationId, messageIds } = parsedBody.data;
+                const { successful, logs, messageLogs, returnMessage } = await logCore.getMessageLog({
+                    userId,
+                    platform,
+                    conversationId: String(conversationId),
+                    messageIds,
+                });
+                const response = { successful, logs, messageLogs, returnMessage } satisfies MessageLogMatchResponse;
+                res.status(200).send(wrapDebugResponse(tracer, response));
+                success = true;
+            }
+            else {
+                tracer?.trace('matchMessageLog:noToken', {});
+                res.status(400).send(wrapDebugResponse(tracer, 'Please go to Settings and authorize CRM platform'));
+                success = false;
+            }
+        }
+        catch (e) {
+            logger.error('Match message log failed', { platform: platformName, stack: e.stack });
+            extraData.statusCode = e.response?.status ?? 'unknown';
+            res.status(400).send(wrapDebugResponse(tracer, { error: getErrorResponse(e) }));
+            tracer?.traceError('matchMessageLog:error', e, { platform: platformName });
+            success = false;
+        }
+        const requestEndTime = new Date().getTime();
+        analytics.track({
+            eventName: 'Match message log',
+            interfaceName: 'matchMessageLog',
+            connectorName: platformName,
+            accountId: hashedAccountId,
+            extensionId: hashedExtensionId,
+            success,
+            requestDuration: (requestEndTime - requestStartTime) / 1000,
+            userAgent,
+            ip,
+            author,
+            extras: {
+                ...extraData
+            },
+            eventAddedVia
+        });
+    });
     router.post('/messageLog', async function (req, res) {
         const requestStartTime = new Date().getTime();
         const tracer = req.headers['is-debug'] === 'true' ? DebugTracer.fromRequest(req) : null;
@@ -2771,7 +2858,7 @@ function createCoreRouter() {
                 }
                 const { id: userId, platform } = decodedToken;
                 platformName = platform;
-                const { successful, returnMessage, logIds, extraDataTracking, isRevokeUserSession } = await logCore.createMessageLog({ platform, userId, incomingData: req.body, hashedAccountId: hashedAccountId ?? util.getHashValue(req.body.logInfo?.accountId, process.env.HASH_KEY) });
+                const { successful, returnMessage, logIds, messageLogs, extraDataTracking, isRevokeUserSession } = await logCore.createMessageLog({ platform, userId, incomingData: req.body, hashedAccountId: hashedAccountId ?? util.getHashValue(req.body.logInfo?.accountId, process.env.HASH_KEY) });
                 if (isRevokeUserSession) {
                     sendCrmSessionRevokeResponse(res, tracer, { successful, returnMessage });
                     success = false;
@@ -2780,7 +2867,7 @@ function createCoreRouter() {
                     if (extraDataTracking) {
                         extraData = extraDataTracking;
                     }
-                    const response = { successful, returnMessage, logIds } satisfies MessageLogResponse;
+                    const response = { successful, returnMessage, logIds, messageLogs } satisfies MessageLogResponse;
                     res.status(200).send(wrapDebugResponse(tracer, response));
                     success = true;
                 }
@@ -3044,6 +3131,71 @@ function createCoreRouter() {
         analytics.track({
             eventName: 'Contact Search by Name',
             interfaceName: 'contactSearchByName',
+            connectorName: platformName,
+            accountId: hashedAccountId,
+            extensionId: hashedExtensionId,
+            success,
+            requestDuration: (requestEndTime - requestStartTime) / 1000,
+            userAgent,
+            ip,
+            author,
+            extras: {
+                statusCode
+            }
+        });
+    });
+    router.post('/contact/widget', async function (req, res) {
+        const requestStartTime = new Date().getTime();
+        const tracer = req.headers['is-debug'] === 'true' ? DebugTracer.fromRequest(req) : null;
+        tracer?.trace('getContactWidget:start', { body: req.body });
+        let platformName = null;
+        let success = false;
+        let statusCode = 200;
+        const { hashedExtensionId, hashedAccountId, userAgent, ip, author } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        try {
+            const jwtToken = req.jwtToken || req.query.jwtToken;
+            if (jwtToken) {
+                const decodedToken = jwt.decodeJwt(jwtToken);
+                if (!decodedToken) {
+                    tracer?.trace('getContactWidget:invalidJwtToken', {});
+                    res.status(400).send(wrapDebugResponse(tracer, 'Invalid JWT token'));
+                    success = false;
+                    return;
+                }
+                const { id: userId, platform } = decodedToken;
+                platformName = platform;
+                const { phoneNumber, contacts } = req.body ?? {};
+                if (!phoneNumber || !Array.isArray(contacts)) {
+                    res.status(400).send(wrapDebugResponse(tracer, 'Please provide phoneNumber and contacts.'));
+                    return;
+                }
+                const { successful, returnMessage, widgets, isRevokeUserSession } = await contactCore.getContactWidget({ platform, userId, phoneNumber, contacts });
+                if (isRevokeUserSession) {
+                    sendCrmSessionRevokeResponse(res, tracer, { successful, returnMessage });
+                    success = false;
+                }
+                else {
+                    res.status(200).send(wrapDebugResponse(tracer, { successful, returnMessage, widgets: widgets ?? [] }));
+                    success = successful;
+                }
+            }
+            else {
+                tracer?.trace('getContactWidget:noToken', {});
+                res.status(400).send(wrapDebugResponse(tracer, 'Please go to Settings and authorize CRM platform'));
+                success = false;
+            }
+        }
+        catch (e) {
+            logger.error('Get contact widget failed', { platform: platformName, stack: e.stack });
+            statusCode = e.response?.status ?? 'unknown';
+            res.status(400).send(wrapDebugResponse(tracer, { error: getErrorResponse(e) }));
+            tracer?.traceError('getContactWidget:error', e, { platform: platformName });
+            success = false;
+        }
+        const requestEndTime = new Date().getTime();
+        analytics.track({
+            eventName: 'Get contact widget',
+            interfaceName: 'getContactWidget',
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,

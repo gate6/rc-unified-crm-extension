@@ -6,7 +6,7 @@ title: AgencyZoom — App Connect Integration
 
 <div class="bld-hero">
   <div class="bld-hero__logo">
-    <img src="../../img/crm-logo-agencyzoom.png" alt="AgencyZoom">
+    <img src="../../img/crm-logos-agencyzoom.png" alt="AgencyZoom">
   </div>
   <div>
     <div class="bld-hero__category">Insurance Agency Management</div>
@@ -14,16 +14,13 @@ title: AgencyZoom — App Connect Integration
   </div>
 </div>
 
-!!! info "Requires App Connect 2.0"
-    This integration is only available in [App Connect 2.0](../../2.0/index.md). Make sure you have the latest version installed before getting started.
-
 App Connect supports AgencyZoom through two certified partner integrations. Both log RingEX calls and SMS directly into AgencyZoom client records — choose the option that best fits your agency's size, workflow, and budget.
 
 ## Choose your integration
 
 <div class="crm-mkt__grid">
 
-  <a href="./gate6" class="crm-mkt__card crm-mkt__card--partner">
+  <a href="./gate6" class="crm-mkt__card">
     <div class="crm-mkt__logo"><img src="../../img/vendor-gate6.png" alt="Gate6"></div>
     <div class="crm-mkt__body">
       <div class="crm-mkt__industry">Enterprise Integration Partner</div>
@@ -36,15 +33,15 @@ App Connect supports AgencyZoom through two certified partner integrations. Both
     </div>
   </a>
 
-  <a href="./aa" class="crm-mkt__card crm-mkt__card--partner">
-    <div class="crm-mkt__logo"><img src="../../img/acceleratedautomation.svg" alt="Accelerated Automation"></div>
+  <a href="./aa" class="crm-mkt__card">
+    <div class="crm-mkt__logo"><img src="https://callcontrolst.blob.core.windows.net/public-assets/LOGO-Loyally.png" alt="Loyally"></div>
     <div class="crm-mkt__body">
       <div class="crm-mkt__industry">Insurance Technology Partner</div>
-      <div class="crm-mkt__name">AgencyZoom by Accelerated Automation</div>
-      <p class="crm-mkt__desc">Accelerated Automation's connector is purpose-built for insurance agencies, with tight AgencyZoom workflow automation and hands-on onboarding support.</p>
+      <div class="crm-mkt__name">AgencyZoom by Loyally</div>
+      <p class="crm-mkt__desc">Loyally's connector is purpose-built for insurance agencies, with tight AgencyZoom workflow automation and hands-on onboarding support.</p>
     </div>
     <div class="crm-mkt__footer">
-      <span class="crm-mkt__by crm-mkt__by--partner">By Accelerated Automation · Paid</span>
+      <span class="crm-mkt__by crm-mkt__by--partner">By Loyally · Paid</span>
       <span class="crm-mkt__cta">View docs →</span>
     </div>
   </a>

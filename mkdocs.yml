@@ -12,6 +12,8 @@ not_in_nav: |
   crm/agencyzoom/gate6.md
   crm/agencyzoom/aa.md
   users/calldown-lists.md
+  operations/index.md
+  operations/dependency-security-todo.md
 
 theme:
   name: material
@@ -55,13 +57,35 @@ plugins:
       glob:
         - crm/jobadder.md
         - solutions/solutions-footer.md
+        - _snippets/ai-artifacts-free-period.md
         - build.md
+        - developers/crm-server-openapi.json
+  - openapi:
+      suppress_tag_overview: true
+      suppress_method_badges: true
+      specs:
+        server:
+          source: developers/crm-server-openapi-public.json
+          output_dir: developers/server-api
+        plugin-server:
+          source: developers/plugin-server-openapi.json
+          output_dir: developers/plugin-server-api
   - print-site
 
 hooks:
   - scripts/mkdocs/hooks/shortcodes.py
+  - scripts/mkdocs/hooks/openapi_downloads.py
 
 extra:
+  # Top-level nav sections (by title, as written in `nav:` below) that get
+  # a second horizontal tab row (rendered in overrides/partials/tabs.html)
+  # instead of exposing their immediate children directly in the vertical
+  # sidebar. The vertical sidebar for these sections is scoped one level
+  # deeper via the md-nav__item--subtab marker added in
+  # overrides/partials/nav-item.html + the matching rule in extra.css.
+  secondary_nav_sections:
+    - Developers
+    - Integrations
   social:
     - icon: fontawesome/brands/github
       link: https://github.com/ringcentral
@@ -96,62 +120,66 @@ copyright: "2023-2026 RingCentral, Inc. All rights reserved."
 nav:
 - 'Home': index.md
 - 'Integrations':
-  - 'Overview': crm/index.md
-  - 'AgencyZoom': crm/agencyzoom/index.md
-  - 'Bullhorn': crm/bullhorn.md
-  - 'monday.com': crm/monday.md
-  - 'Clio': crm/clio.md
-  - 'Freshdesk': crm/freshdesk.md
-  - 'GoHighLevel': crm/gohighlevel.md
-  - 'Google Sheets': crm/google-sheets.md
-  - 'Insightly': crm/insightly.md
-  - 'NetSuite': crm/netsuite.md
-  - 'Odoo': crm/odoo.md
-  - 'Pipedrive': crm/pipedrive.md
-  - 'Redtail CRM': crm/redtail.md
-  - 'ServiceNow': crm/servicenow.md
-  - 'Smokeball': crm/smokeball.md
-  - 'Zoho': crm/zoho.md
+  - 'Connectors':
+    - 'Overview': crm/index.md
+    - 'Act!': crm/act.md
+    - 'AgencyZoom': crm/agencyzoom/index.md
+    - 'Bullhorn': crm/bullhorn.md
+    - 'Clio': crm/clio.md
+    - 'ConnectWise': crm/connectwise.md
+    - 'Dominion': crm/dominion.md
+    - 'Freshdesk': crm/freshdesk.md
+    - 'GoHighLevel': crm/gohighlevel.md
+    - 'Google Sheets': crm/google-sheets.md
+    - 'Insightly': crm/insightly.md
+    - 'monday.com': crm/monday.md
+    - 'NetSuite': crm/netsuite.md
+    - 'Odoo': crm/odoo.md
+    - 'Pipedrive': crm/pipedrive.md
+    - 'Redtail CRM': crm/redtail.md
+    - 'ServiceNow': crm/servicenow.md
+    - 'ServiceTitan': crm/servicetitan.md
+    - 'Smokeball': crm/smokeball.md
+    - 'Vin Solutions': crm/vinsolutions.md
+    - 'Zoho': crm/zoho.md
+  - 'Plugins':
+    - 'Overview': plugins/index.md
+    - 'Lazy Contact Sync': plugins/lazy-contact-sync.md
+    - 'Sensitive Data Redaction': plugins/sensitive-data-redaction.md
 - 'Solutions':
   - 'Overview': solutions/index.md
-  - 'Embedded communications': solutions/embedded-communications.md
-  - 'Sales velocity': solutions/sales-velocity.md
-  - 'Supervision &amp; monitoring': solutions/supervision.md
-  - 'Automated logging': solutions/communication-logging.md
-  - 'AI-generated insights': solutions/artificial-intelligence.md
-  - 'Universal connector': solutions/integrations.md
+  - 'Verticals': 
+    - 'Automotive': https://www.ringcentral.com/office/industry-solutions/automotive.html
+    - 'Legal': solutions/legal.md
+  - 'Use cases':  
+    - 'Embedded communications': solutions/embedded-communications.md
+    - 'Sales velocity': solutions/sales-velocity.md
+    - 'Supervision &amp; monitoring': solutions/supervision.md
+    - 'Automated logging': solutions/communication-logging.md
+    - 'AI-generated insights': solutions/artificial-intelligence.md
+    - 'Universal connector': solutions/integrations.md
 - 'Documentation':
   - 'Overview': users/access.md
-  - 'Installation': getting-started.md
+  - 'Installation':
+    - 'Guide': getting-started.md
+    - 'MCP': https://mcp.labs.ringcentral.com/docs/servers/app-connect/
 
-  - 'App Connect 2.0 Beta':
-    - "What's new": 2.0/index.md
-    - 'Download': 2.0/download.md
-    - 'New CRMs':
-#      - 'JobAdder': crm/jobadder.md
-      - 'AgencyZoom': crm/agencyzoom/index.md
-      - 'monday.com': crm/monday.md
-      - 'Odoo': crm/odoo.md
-      - 'ServiceTitan': crm/servicetitan.md
-      - 'Smokeball': crm/smokeball.md
-      - 'Zoho': crm/zoho.md
-    - 'Developers':
-      - 'Connector migration guide': 2.0/migration.md
-      - 'Proxy connector (new)': developers/proxy-connector.md
-      - 'Plugins (new)': users/plugins.md
+  - 'App Connect 2.1':
+    - "What's new": 2.1/index.md
 
   - 'App Connect features':
+    - 'Admin console': users/admin-console.md
     - 'AI Assistant': users/ai.md
-    - 'Appointments (2.0)': users/appointments.md
-    - 'Call-back lists (2.0)': users/callback-lists.md
-    - 'Call monitoring (2.0)': users/hud.md
+    - 'Appointments': users/appointments.md
+    - 'Call-back lists': users/callback-lists.md
+    - 'Call monitoring': users/hud.md
     - 'Click-to-dial': users/making-calls.md
     - 'Metrics and reports': users/user-report.md
     - 'Presence and status': users/presence.md
     - 'RingCX support (experimental)': users/ringcx.md
     - 'Screen-pop': users/screen-pop.md
     - 'Sending &amp; receiving SMS': users/sms.md
-    - 'Voicemail drop (2.0)': users/voicemail-drop.md
+    - 'Voicemail drop': users/voicemail-drop.md
   - 'Call Logging':
     - 'Logging overview': users/logging.md
     - 'Resolving logging conflicts': users/logging-conflicts.md
@@ -169,17 +197,18 @@ nav:
     - 'Phone number formats': users/phone-number-formats.md
     - 'Preferred device': users/preferred-device.md
     - 'Region': users/region.md
+    - 'Language and localization': users/localization.md
     - 'Appearance': users/appearance-setting.md
     - 'Advanced options':
       - 'Developer options': users/developer-options.md
       - 'Browser options': users/extension-options.md
 
-- 'Developer guide':
-  - 'Introduction': developers/index.md
-  - 'Developer Console': https://appconnect.labs.ringcentral.com/console
-  - 'Is your CRM compatible?': developers/proprietary-crm.md
-  - 'Plugins':
-    - 'Getting started': developers/plugins/index.md
+- 'Developers':
+  - 'Overview':
+    - 'Introduction': developers/index.md
+    - 'Is your CRM compatible?': developers/proprietary-crm.md
+    - 'Claude Plugin': developers/claude-plugin.md
+    - 'Developer Console': https://appconnect.labs.ringcentral.com/console
 
   - 'Connectors': 
     - 'Getting started': developers/getting-started.md
@@ -188,6 +217,7 @@ nav:
       - 'Manifest properties': developers/manifest.md
       - 'Customizing pages': developers/manifest-pages.md
       - 'Custom settings': developers/custom-settings.md
+      - 'Account-level data': developers/account-level-data.md
       - 'Regional services': developers/regional-services.md
       - 'Sample manifest': https://github.com/ringcentral/rc-unified-crm-extension/blob/main/src/connectors/manifest.json
     - 'Server':
@@ -209,11 +239,13 @@ nav:
         - 'getBasicAuth': developers/interfaces/getBasicAuth.md
         - 'getOauthInfo': developers/interfaces/getOauthInfo.md
         - 'getUserInfo': developers/interfaces/getUserInfo.md
+        - 'getManagedAuthOptions': developers/interfaces/getManagedAuthOptions.md
         - 'refreshUserInfo': developers/interfaces/refreshUserInfo.md
         - 'unAuthorize': developers/interfaces/unAuthorize.md
       - 'Call logging':
         - 'findContact (by phone)': developers/interfaces/findContact.md
         - 'findContactWithName': developers/interfaces/findContactWithName.md
+        - 'getContactWidget': developers/interfaces/getContactWidget.md
         - 'createContact': developers/interfaces/createContact.md
         - 'createCallLog': developers/interfaces/createCallLog.md
         - 'updateCallLog': developers/interfaces/updateCallLog.md
@@ -241,21 +273,28 @@ nav:
         - 'updateServerLoggingSettings': developers/interfaces/updateServerLoggingSettings.md
         - 'postSaveUserInfo': developers/interfaces/postSaveUserInfo.md
 
-- 'MCP':
-  - 'Available tools': mcp/index.md
-  - 'LLMs':
-    - 'ChatGPT': mcp/chatgpt.md
-    - 'Claude': mcp/claude.md
-    - 'Codex': mcp/codex.md
-    - 'Cursor': mcp/cursor.md
-    - 'Gemini': mcp/gemini.md
+  - 'Plugins':
+    - 'Overview': developers/plugins/index.md
+    - 'Getting started': developers/plugins/getting-started.md
+    - 'Manifest and configuration': developers/plugins/manifest.md
+    - 'Server endpoints': developers/plugins/endpoints.md
+    - 'User OAuth': developers/plugins/oauth.md
+    - 'Licensing and pricing': developers/plugins/licensing.md
+
+  - 'API Reference':
+    - 'Connectors': developers/crm-server-openapi-public.json
+    - 'Plugins': developers/plugin-server-openapi.json
 
 - 'Support':
-  - 'Getting help': support.md
+  - 'Getting help': help/index.md
+  - 'Usage & Warranty': help/warranty.md
   - 'Knowledge base':
+    - 'What does App Connect cost?': troubleshooting/app-connect-cost.md
+    - 'How long will the introductory period last?': troubleshooting/introductory-period.md
     - 'No "Connect" button visible': troubleshooting/no-connect-button.md
     - 'Contact not found during call lookup': troubleshooting/contact-not-found.md
     - 'Calls stuck in "Pending" or "preparing data..."': troubleshooting/calls-stuck-pending.md
+    - '"Could not load user information" (GoHighLevel)': troubleshooting/gohighlevel-could-not-load-user-information.md
   - 'Submitting bug reports': collect-logs.md
   - 'Build a CRM connector':
     - 'Overview': build/index.md

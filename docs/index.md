@@ -47,6 +47,37 @@ Logging to your CRM in real time
 </div>
 
 <!-- ═══════════════════════════════════════════════════════════
+     PROMO BANNER — two side-by-side spotlights, between hero and pillars
+     ═══════════════════════════════════════════════════════════ -->
+<div class="ac-v5-auto-banner">
+<div class="ac-v5-auto-banner__inner ac-v5-auto-banner__inner--split">
+
+<a href="crm/vinsolutions/" class="ac-v5-auto-banner__card">
+<span class="ac-v5-auto-banner__icon-wrap">
+<svg class="ac-v5-auto-banner__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18.92 6.01C18.72 5.42 18.16 5 17.5 5h-11c-.66 0-1.21.42-1.42 1.01L3 12v8c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h12v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-8l-2.08-5.99zM6.5 16c-.83 0-1.5-.67-1.5-1.5S5.67 13 6.5 13s1.5.67 1.5 1.5S7.33 16 6.5 16zm11 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zM5 11l1.5-4.5h11L19 11H5z"/></svg>
+</span>
+<span class="ac-v5-auto-banner__copy">
+<span class="ac-v5-auto-banner__title">Now connecting to Vin Solutions</span>
+<span class="ac-v5-auto-banner__sub">Connect your dealership to RingCentral through Vin Solutions, with more DMS and automotive solution providers on the way.</span>
+</span>
+<span class="ac-v5-auto-banner__arrow">→</span>
+</a>
+
+<a href="plugins/sensitive-data-redaction/" class="ac-v5-auto-banner__card">
+<span class="ac-v5-auto-banner__icon-wrap ac-v5-auto-banner__icon-wrap--plain">
+<img class="ac-v5-auto-banner__icon ac-v5-auto-banner__icon--img" src="img/vendor-captivo-plugin-icon.png" alt="Sensitive Data Redaction Plugin">
+</span>
+<span class="ac-v5-auto-banner__copy">
+<span class="ac-v5-auto-banner__title">New: Sensitive Data Redaction</span>
+<span class="ac-v5-auto-banner__sub">Keep card numbers and personal data out of your CRM — masked in notes, AI summaries, and transcripts before they're saved, with Captivo Labs' free plugin.</span>
+</span>
+<span class="ac-v5-auto-banner__arrow">→</span>
+</a>
+
+</div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════
      VALUE PILLARS — light pastel gradient
      ═══════════════════════════════════════════════════════════ -->
 <div class="ac-v5-pillars">
@@ -68,40 +99,47 @@ Logging to your CRM in real time
      CRM TICKER — animated infinite scroll, logos clickable
      ═══════════════════════════════════════════════════════════ -->
 <div class="ac-v5-ticker-wrap">
-<p class="ac-v5-ticker-label">16+ supported integrations and growing</p>
+<p class="ac-v5-ticker-label">19+ supported integrations and growing</p>
 <div class="ac-v5-ticker-overflow">
 <div class="ac-v5-ticker-track">
-<div class="ac-v5-ticker-pill"><a href="crm/agencyzoom/"><img src="img/crm-logo-agencyzoom.png" alt="AgencyZoom"></a></div>
-<div class="ac-v5-ticker-pill"><a href="crm/bullhorn/"><img src="img/crm-logo-bullhorn.png" alt="Bullhorn"></a></div>
-<div class="ac-v5-ticker-pill"><a href="crm/clio/"><img src="img/crm-logo-clio.png" alt="Clio"></a></div>
-<div class="ac-v5-ticker-pill"><a href="crm/freshdesk/"><img src="img/crm-logo-freshdesk.png" alt="Freshdesk"></a></div>
-<div class="ac-v5-ticker-pill"><a href="crm/gohighlevel/"><img src="img/crm-logo-highlevel.png" alt="GoHighLevel"></a></div>
-<div class="ac-v5-ticker-pill"><a href="crm/google-sheets/"><img src="img/crm-logo-googlesheets.png" alt="Google Sheets"></a></div>
-<div class="ac-v5-ticker-pill"><a href="crm/netsuite/"><img src="img/crm-logo-netsuite.png" alt="NetSuite"></a></div>
-<div class="ac-v5-ticker-pill"><a href="crm/pipedrive/"><img src="img/crm-logo-pipedrive.png" alt="Pipedrive"></a></div>
-<div class="ac-v5-ticker-pill"><a href="crm/servicenow/"><img src="img/crm-logo-servicenow.png" alt="ServiceNow"></a></div>
+<div class="ac-v5-ticker-pill"><a href="crm/act/"><img src="img/crm-logo-act.png" alt="Act!"></a></div>
+<div class="ac-v5-ticker-pill"><a href="crm/agencyzoom/"><img src="img/crm-logos-agencyzoom.png" alt="AgencyZoom"></a></div>
+<div class="ac-v5-ticker-pill"><a href="crm/bullhorn/"><img src="img/crm-logos-bullhorn.png" alt="Bullhorn"></a></div>
+<div class="ac-v5-ticker-pill"><a href="crm/clio/"><img src="img/crm-logos-clio.png" alt="Clio"></a></div>
+<div class="ac-v5-ticker-pill"><a href="crm/freshdesk/"><img src="img/crm-logos-freshdesk.png" alt="Freshdesk"></a></div>
+<div class="ac-v5-ticker-pill"><a href="crm/gohighlevel/"><img src="img/crm-logos-highlevel.png" alt="GoHighLevel"></a></div>
+<div class="ac-v5-ticker-pill"><a href="crm/google-sheets/"><img src="img/crm-logos-googlesheets.png" alt="Google Sheets"></a></div>
+<div class="ac-v5-ticker-pill"><a href="crm/netsuite/"><img src="img/crm-logos-netsuite.png" alt="NetSuite"></a></div>
+<div class="ac-v5-ticker-pill"><a href="crm/pipedrive/"><img src="img/crm-logos-pipedrive.png" alt="Pipedrive"></a></div>
+<div class="ac-v5-ticker-pill"><a href="crm/servicenow/"><img src="img/crm-logos-servicenow.png" alt="ServiceNow"></a></div>
 <div class="ac-v5-ticker-pill"><a href="crm/zoho/"><img src="img/crm-logo-zoho.png" alt="Zoho CRM"></a></div>
-<div class="ac-v5-ticker-pill"><a href="crm/insightly/"><img src="img/crm-logo-insightly.png" alt="Insightly"></a></div>
-<div class="ac-v5-ticker-pill"><a href="crm/redtail/"><img src="img/crm-logo-redtail.png" alt="Redtail"></a></div>
-<div class="ac-v5-ticker-pill"><a href="crm/smokeball/"><img src="img/crm-logo-smokeball.png" alt="Smokeball"></a></div>
-<div class="ac-v5-ticker-pill"><a href="crm/odoo/"><img src="img/crm-logo-odoo.png" alt="Odoo"></a></div>
+<div class="ac-v5-ticker-pill"><a href="crm/insightly/"><img src="img/crm-logos-insightly.png" alt="Insightly"></a></div>
+<div class="ac-v5-ticker-pill"><a href="crm/redtail/"><img src="img/crm-logos-redtail.png" alt="Redtail"></a></div>
+<div class="ac-v5-ticker-pill"><a href="crm/smokeball/"><img src="img/crm-logos-smokeball.png" alt="Smokeball"></a></div>
+<div class="ac-v5-ticker-pill"><a href="crm/odoo/"><img src="img/crm-logos-odoo.png" alt="Odoo"></a></div>
+<div class="ac-v5-ticker-pill"><a href="crm/vinsolutions/"><img src="img/crm-logos-vinsolutions.png" alt="Vin Solutions"></a></div>
+<div class="ac-v5-ticker-pill"><a href="crm/dominion/"><img src="img/crm-logos-dominion.png" alt="Dominion"></a></div>
 <!-- duplicate set for seamless loop -->
-<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/agencyzoom/" tabindex="-1"><img src="img/crm-logo-agencyzoom.png" alt=""></a></div>
-<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/bullhorn/" tabindex="-1"><img src="img/crm-logo-bullhorn.png" alt=""></a></div>
-<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/clio/" tabindex="-1"><img src="img/crm-logo-clio.png" alt=""></a></div>
-<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/freshdesk/" tabindex="-1"><img src="img/crm-logo-freshdesk.png" alt=""></a></div>
-<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/gohighlevel/" tabindex="-1"><img src="img/crm-logo-highlevel.png" alt=""></a></div>
-<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/google-sheets/" tabindex="-1"><img src="img/crm-logo-googlesheets.png" alt=""></a></div>
-<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/netsuite/" tabindex="-1"><img src="img/crm-logo-netsuite.png" alt=""></a></div>
-<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/pipedrive/" tabindex="-1"><img src="img/crm-logo-pipedrive.png" alt=""></a></div>
-<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/servicenow/" tabindex="-1"><img src="img/crm-logo-servicenow.png" alt=""></a></div>
+<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/act/" tabindex="-1"><img src="img/crm-logo-act.png" alt=""></a></div>
+<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/agencyzoom/" tabindex="-1"><img src="img/crm-logos-agencyzoom.png" alt=""></a></div>
+<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/bullhorn/" tabindex="-1"><img src="img/crm-logos-bullhorn.png" alt=""></a></div>
+<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/clio/" tabindex="-1"><img src="img/crm-logos-clio.png" alt=""></a></div>
+<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/freshdesk/" tabindex="-1"><img src="img/crm-logos-freshdesk.png" alt=""></a></div>
+<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/gohighlevel/" tabindex="-1"><img src="img/crm-logos-highlevel.png" alt=""></a></div>
+<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/google-sheets/" tabindex="-1"><img src="img/crm-logos-googlesheets.png" alt=""></a></div>
+<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/netsuite/" tabindex="-1"><img src="img/crm-logos-netsuite.png" alt=""></a></div>
+<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/pipedrive/" tabindex="-1"><img src="img/crm-logos-pipedrive.png" alt=""></a></div>
+<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/servicenow/" tabindex="-1"><img src="img/crm-logos-servicenow.png" alt=""></a></div>
 <div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/zoho/" tabindex="-1"><img src="img/crm-logo-zoho.png" alt=""></a></div>
-<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/insightly/" tabindex="-1"><img src="img/crm-logo-insightly.png" alt=""></a></div>
-<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/redtail/" tabindex="-1"><img src="img/crm-logo-redtail.png" alt=""></a></div>
-<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/smokeball/" tabindex="-1"><img src="img/crm-logo-smokeball.png" alt=""></a></div>
-<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/odoo/" tabindex="-1"><img src="img/crm-logo-odoo.png" alt=""></a></div>
+<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/insightly/" tabindex="-1"><img src="img/crm-logos-insightly.png" alt=""></a></div>
+<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/redtail/" tabindex="-1"><img src="img/crm-logos-redtail.png" alt=""></a></div>
+<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/smokeball/" tabindex="-1"><img src="img/crm-logos-smokeball.png" alt=""></a></div>
+<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/odoo/" tabindex="-1"><img src="img/crm-logos-odoo.png" alt=""></a></div>
+<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/vinsolutions/" tabindex="-1"><img src="img/crm-logos-vinsolutions.png" alt=""></a></div>
+<div class="ac-v5-ticker-pill" aria-hidden="true"><a href="crm/dominion/" tabindex="-1"><img src="img/crm-logos-dominion.png" alt=""></a></div>
 </div>
 </div>
+<p class="ac-v5-ticker-cta">Don't see your CRM? Contact <a href="build/professional-services/">RingCentral Professional Services</a> or another <a href="build/">qualified partner</a> to help.</p>
 </div>
 
 <!-- ═══════════════════════════════════════════════════════════
@@ -130,7 +168,7 @@ Logging to your CRM in real time
 <div class="ac-v5-fc">
 <p class="ac-v5-fc__title">Call logging</p>
 <hr class="ac-v5-fc__sep">
-<p class="ac-v5-fc__desc">Every call logged — inbound, outbound, missed. No manual entry, ever.</p>
+<p class="ac-v5-fc__desc">Every call logged — inbound, outbound, missed. Call transcripts and summaries. No manual entry.</p>
 <a href="users/logging/" class="ac-v5-fc__link">Learn about call logging →</a>
 </div>
 

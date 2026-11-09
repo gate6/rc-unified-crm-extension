@@ -5,12 +5,12 @@ const axios = /** @type {any} */ (require('axios'));
 const moment = /** @type {any} */ (require('moment'));
 const url = /** @type {any} */ (require('url'));
 const { parsePhoneNumber } = /** @type {any} */ (require('awesome-phonenumber'));
-const jwt = /** @type {any} */ (require('../../../packages/core/lib/jwt'));
-const { UserModel } = /** @type {any} */ (require('../../../packages/core/models/userModel'));
-const { AdminConfigModel } = /** @type {any} */ (require('../../../packages/core/models/adminConfigModel'));
-const { LOG_DETAILS_FORMAT_TYPE } = /** @type {any} */ (require('../../../packages/core/lib/constants'));
-const logger = /** @type {any} */ (require('../../../packages/core/lib/logger'));
-const { handleDatabaseError } = /** @type {any} */ (require('../../../packages/core/lib/errorHandler'));
+const jwt = /** @type {any} */ (require('@app-connect/core/lib/jwt'));
+const { UserModel } = /** @type {any} */ (require('@app-connect/core/models/userModel'));
+const { AdminConfigModel } = /** @type {any} */ (require('@app-connect/core/models/adminConfigModel'));
+const { LOG_DETAILS_FORMAT_TYPE } = /** @type {any} */ (require('@app-connect/core/lib/constants'));
+const logger = /** @type {any} */ (require('@app-connect/core/lib/logger'));
+const { handleDatabaseError } = /** @type {any} */ (require('@app-connect/core/lib/errorHandler'));
 
 const API_BASE_URL = 'https://api.vinsolutions.com';
 const VINSOLUTIONS_TOKEN_URI = 'https://authentication.vinsolutions.com/connect/token';
@@ -172,6 +172,47 @@ function buildCallTrackingHeaders({ accessToken, user, withContentType = true })
         headers['Content-Type'] = CALL_TRACKING_V1;
     }
     return headers;
+}
+
+async function getManagedAuthOptions({ fieldConst, accountValues}){
+
+    console.log({m:'getManagedAuthOptions', fieldConst, accountValues});
+    const dealerId = accountValues?.dealerId;
+    if (!dealerId) {
+        return [];
+    }
+
+    try {
+        const tokenData = await fetchAccessToken(TOKEN_TYPES.LEAD_MANAGEMENT);
+        const headers = buildGatewayHeaders({
+            accessToken: tokenData.accessToken,
+            user: null,
+            withContentType: true
+        });
+        const response = await axios.get(`${API_BASE_URL}/gateway/v1/tenant/user`, {
+            headers,
+            params: { dealerId }
+        });
+
+        return (response.data || []).map((entry) => {
+            const fullName = entry.FullName
+                || `${entry.FirstName || ''} ${entry.LastName || ''}`.trim()
+                || String(entry.UserId);
+            const email = (entry.EmailAddress || '').trim();
+            return {
+                value: String(entry.UserId),
+                label: email ? `${fullName} + ${email}` : fullName
+            };
+        });
+    }
+    catch (error) {
+        logger.error('VinSolutions getManagedAuthOptions failed', {
+            stack: error.stack,
+            dealerId,
+            fieldConst
+        });
+        throw error;
+    }
 }
 
 async function fetchAllAccessTokens() {
@@ -1105,7 +1146,6 @@ async function putLeadNotes({ user, leadId, notes }) {
         vehiclesOfInterest: null,
         notes
     };
-    console.log({m:'putLeadNotes', leadId, body});
     return axios.put(`${API_BASE_URL}/leads/id/${leadId}`, body, {
         headers: buildLeadManagementHeaders({ accessToken, user, withContentType: true })
     });
@@ -1226,7 +1266,6 @@ async function updateMessageLog({
 }
 
 async function createLead({ user, contactInfo }) {
-    console.log({m:'createLead', user, contactInfo});
     let leadId=null;
     // Fetch lead sources from VinSolutions and extract the first item from the items array
     const { dealerId } = getDealerContext(user);
@@ -1252,11 +1291,9 @@ async function createLead({ user, contactInfo }) {
         //TODO will add logic to fetch relevent lead source
         if (items.length > 0) {
             firstLeadSource = items[0];
-            console.log({m:'firstLeadSource', firstLeadSource});
         const contactId = contactInfo.id;
         const dealerIdForContact =  dealerId;
         const userIdForContact =  user?.platformAdditionalInfo?.crmUserId;
-        console.log({m:'data', contactId, dealerIdForContact, userIdForContact});
 
         const data = {
             leadSource: firstLeadSource.href,
@@ -1304,5 +1341,6 @@ exports.updateCallLog = updateCallLog;
 exports.createMessageLog = createMessageLog;
 exports.updateMessageLog = updateMessageLog;
 exports.getUserList = getUserList;
+exports.getManagedAuthOptions = getManagedAuthOptions;
 
 export {};

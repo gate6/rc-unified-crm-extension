@@ -6,6 +6,12 @@ jest.mock('axios', () => ({
 
 const axios = require('axios');
 const netsuite = require('../../src/connectors/netsuite');
+const {
+    AppointmentActionResponseSchema,
+    AppointmentCreateResponseSchema,
+    AppointmentListResponseSchema,
+    AppointmentRecordResponseSchema
+} = require('../../packages/core/contracts');
 
 describe('NetSuite appointment connector', () => {
     const authHeader = 'Bearer netsuite-token';
@@ -66,14 +72,16 @@ describe('NetSuite appointment connector', () => {
             }
         });
 
-        await expect(netsuite.listAppointments({
+        const result = await netsuite.listAppointments({
             user,
             authHeader,
             range: {
                 startDate: '2026-07-01',
                 endDate: '2026-07-31'
             }
-        })).resolves.toEqual({
+        });
+
+        expect(result).toEqual({
             appointments: [
                 {
                     thirdPartyAppointmentId: '1001',
@@ -91,6 +99,10 @@ describe('NetSuite appointment connector', () => {
                 }
             ]
         });
+        expect(() => AppointmentListResponseSchema.parse({
+            successful: true,
+            ...result
+        })).not.toThrow();
         expect(axios.get).toHaveBeenCalledWith(
             'https://1234567.restlets.api.netsuite.com/app/site/hosting/restlet.nl',
             {
@@ -105,6 +117,35 @@ describe('NetSuite appointment connector', () => {
                 }
             }
         );
+    });
+
+    test('listAppointments normalizes object status values to their ids', async () => {
+        axios.get.mockResolvedValueOnce({
+            data: {
+                data: [
+                    {
+                        id: 1002,
+                        title: 'Object Status Event',
+                        status: {
+                            id: 'CONFIRMED',
+                            refName: 'Confirmed'
+                        }
+                    }
+                ]
+            }
+        });
+
+        const result = await netsuite.listAppointments({
+            user,
+            authHeader
+        });
+
+        expect(result.appointments).toEqual([
+            expect.objectContaining({
+                id: '1002',
+                status: 'CONFIRMED'
+            })
+        ]);
     });
 
     test('createAppointment posts a calendar event, reloads it, and normalizes the result', async () => {
@@ -186,6 +227,10 @@ describe('NetSuite appointment connector', () => {
                 ]
             }
         });
+        expect(() => AppointmentCreateResponseSchema.parse({
+            successful: true,
+            ...result
+        })).not.toThrow();
     });
 
     test('createAppointment maps NetSuite error details into the warning message', async () => {
@@ -216,8 +261,105 @@ describe('NetSuite appointment connector', () => {
         });
     });
 
+    test('createAppointment returns a warning when NetSuite omits the created appointment id', async () => {
+        axios.post.mockResolvedValueOnce({
+            headers: {},
+            data: {}
+        });
+
+        await expect(netsuite.createAppointment({
+            user,
+            authHeader,
+            payload: {
+                title: 'Missing Id Event',
+                startTimeUtc: '2026-07-20T19:00:00.000Z',
+                durationMinutes: 30
+            }
+        })).resolves.toEqual({
+            successful: false,
+            returnMessage: {
+                messageType: 'warning',
+                message: 'NetSuite did not return the created appointment ID.',
+                ttl: 60000
+            }
+        });
+        expect(axios.get).not.toHaveBeenCalled();
+    });
+
+    test('createAppointment accepts direct date fields and existing attendee items', async () => {
+        axios.post.mockResolvedValueOnce({
+            headers: {
+                Location: 'https://example.com/services/rest/record/v1/calendarEvent/2100'
+            },
+            data: {}
+        });
+        axios.get.mockResolvedValueOnce({
+            data: {
+                data: {
+                    id: 2100,
+                    title: 'Direct Date Event',
+                    description: 'Direct body',
+                    startDate: '2026-07-21',
+                    startTime: '09:15:00',
+                    endTime: '10:00:00',
+                    status: 'TENTATIVE'
+                }
+            }
+        });
+
+        const result = await netsuite.createAppointment({
+            user: { ...user, timezoneOffset: '+00:00' },
+            authHeader,
+            payload: {
+                title: 'Direct Date Event',
+                message: 'Direct body',
+                startDate: '2026-07-21',
+                startTime: '09:15:00',
+                endTime: '10:00:00',
+                status: { id: 'tentative' },
+                attendee: {
+                    items: [
+                        { attendee: { id: 701 } }
+                    ]
+                }
+            }
+        });
+
+        expect(axios.post).toHaveBeenCalledWith(
+            'https://1234567.suitetalk.api.netsuite.com/services/rest/record/v1/calendarEvent',
+            {
+                title: 'Direct Date Event',
+                startDate: '2026-07-21',
+                startTime: '09:15:00',
+                endTime: '10:00:00',
+                timedEvent: true,
+                message: 'Direct body',
+                status: { id: 'TENTATIVE' },
+                attendee: {
+                    items: [
+                        { attendee: { id: 701 } }
+                    ]
+                }
+            },
+            {
+                headers: { Authorization: authHeader, 'Content-Type': 'application/json' }
+            }
+        );
+        expect(result).toMatchObject({
+            appointmentId: '2100',
+            appointment: {
+                id: '2100',
+                title: 'Direct Date Event',
+                startTimeUtc: '2026-07-21T09:15:00.000Z',
+                durationMinutes: 45,
+                status: 'TENTATIVE'
+            }
+        });
+    });
+
     test('updateAppointment patches attendees and normalizes the updated event', async () => {
-        axios.patch.mockResolvedValueOnce({
+        axios.patch.mockResolvedValueOnce({ status: 204 });
+        axios.get.mockResolvedValueOnce({
             data: {
                 id: 3003,
                 title: 'Updated Event',
@@ -250,9 +392,6 @@ describe('NetSuite appointment connector', () => {
         expect(axios.patch).toHaveBeenCalledWith(
             'https://1234567.suitetalk.api.netsuite.com/services/rest/record/v1/calendarEvent/3003?replace=attendee',
             {
-                startDate: '',
-                startTime: '',
-                endTime: '',
                 status: { id: 'TENTATIVE' },
                 message: 'Updated body',
                 title: 'Updated Event',
@@ -266,6 +405,10 @@ describe('NetSuite appointment connector', () => {
                 headers: { Authorization: authHeader, 'Content-Type': 'application/json' }
             }
         );
+        expect(axios.get).toHaveBeenCalledWith(
+            'https://1234567.suitetalk.api.netsuite.com/services/rest/record/v1/calendarEvent/3003',
+            { headers: { Authorization: authHeader } }
+        );
         expect(result.appointment).toMatchObject({
             id: '3003',
             title: 'Updated Event',
@@ -274,6 +417,182 @@ describe('NetSuite appointment connector', () => {
             attendees: [
                 { id: '601', name: 'Updated Client', type: 'contact' }
             ]
+        });
+        expect(() => AppointmentRecordResponseSchema.parse({
+            successful: true,
+            appointmentId: '3003',
+            ...result
+        })).not.toThrow();
+    });
+
+    test('updateAppointment sends only status for a status-only patch', async () => {
+        axios.patch.mockResolvedValueOnce({ status: 204 });
+        axios.get.mockResolvedValueOnce({
+            data: {
+                id: 3004,
+                title: 'Existing Event',
+                status: 'TENTATIVE'
+            }
+        });
+
+        const result = await netsuite.updateAppointment({
+            user,
+            authHeader,
+            appointmentId: '3004',
+            patchBody: {
+                status: 'tentative'
+            }
+        });
+
+        expect(axios.patch).toHaveBeenCalledWith(
+            'https://1234567.suitetalk.api.netsuite.com/services/rest/record/v1/calendarEvent/3004',
+            {
+                status: { id: 'TENTATIVE' }
+            },
+            {
+                headers: { Authorization: authHeader, 'Content-Type': 'application/json' }
+            }
+        );
+        expect(axios.get).toHaveBeenCalledWith(
+            'https://1234567.suitetalk.api.netsuite.com/services/rest/record/v1/calendarEvent/3004',
+            { headers: { Authorization: authHeader } }
+        );
+        expect(result.appointment).toMatchObject({
+            id: '3004',
+            title: 'Existing Event',
+            status: 'TENTATIVE'
+        });
+        expect(() => AppointmentRecordResponseSchema.parse({
+            successful: true,
+            appointmentId: '3004',
+            ...result
+        })).not.toThrow();
+    });
+
+    test('updateAppointment preserves omitted fields and attendees for a title-only patch', async () => {
+        axios.patch.mockResolvedValueOnce({ status: 204 });
+        axios.get.mockResolvedValueOnce({
+            data: {
+                id: 3005,
+                title: 'Renamed Event',
+                status: 'CONFIRMED',
+                attendees: [
+                    { id: 701, name: 'Existing Attendee', type: 'contact' }
+                ]
+            }
+        });
+
+        const result = await netsuite.updateAppointment({
+            user,
+            authHeader,
+            appointmentId: '3005',
+            patchBody: {
+                title: 'Renamed Event'
+            }
+        });
+
+        expect(axios.patch).toHaveBeenCalledWith(
+            'https://1234567.suitetalk.api.netsuite.com/services/rest/record/v1/calendarEvent/3005',
+            {
+                title: 'Renamed Event'
+            },
+            {
+                headers: { Authorization: authHeader, 'Content-Type': 'application/json' }
+            }
+        );
+        expect(axios.get).toHaveBeenCalledWith(
+            'https://1234567.suitetalk.api.netsuite.com/services/rest/record/v1/calendarEvent/3005',
+            { headers: { Authorization: authHeader } }
+        );
+        expect(result.appointment).toMatchObject({
+            id: '3005',
+            title: 'Renamed Event',
+            attendees: [
+                { id: '701', name: 'Existing Attendee', type: 'contact' }
+            ]
+        });
+    });
+
+    test('updateAppointment falls back to UTC timezone and preserves attendees when contacts are omitted', async () => {
+        axios.get
+            .mockRejectedValueOnce(new Error('timezone unavailable'))
+            .mockResolvedValueOnce({
+                data: {
+                    data: {
+                        id: 3004,
+                        title: 'UTC Event',
+                        message: 'UTC body',
+                        startDate: '2026-07-22',
+                        startTime: '14:00:00',
+                        endTime: '14:45:00'
+                    }
+                }
+            });
+        axios.patch.mockResolvedValueOnce({ status: 204 });
+
+        const result = await netsuite.updateAppointment({
+            user: { hostname: user.hostname },
+            authHeader,
+            appointmentId: '3004',
+            patchBody: {
+                start_at: '2026-07-22T14:00:00.000Z',
+                durationMinutes: 45,
+                summary: 'UTC body'
+            }
+        });
+
+        expect(axios.get).toHaveBeenCalledWith(
+            'https://1234567.restlets.api.netsuite.com/app/site/hosting/restlet.nl?script=customscript_gettimezone&deploy=customdeploy_gettimezone',
+            { headers: { Authorization: authHeader } }
+        );
+        expect(axios.patch).toHaveBeenCalledWith(
+            'https://1234567.suitetalk.api.netsuite.com/services/rest/record/v1/calendarEvent/3004',
+            {
+                startDate: '2026-07-22',
+                startTime: '14:00:00',
+                endTime: '14:45:00',
+                message: 'UTC body'
+            },
+            {
+                headers: { Authorization: authHeader, 'Content-Type': 'application/json' }
+            }
+        );
+        expect(axios.get).toHaveBeenCalledWith(
+            'https://1234567.suitetalk.api.netsuite.com/services/rest/record/v1/calendarEvent/3004',
+            { headers: { Authorization: authHeader } }
+        );
+        expect(result.appointment).toMatchObject({
+            id: '3004',
+            title: 'UTC Event',
+            durationMinutes: 45
+        });
+    });
+
+    test('updateAppointment maps provider errors into warning responses', async () => {
+        axios.patch.mockRejectedValueOnce({
+            response: {
+                data: {
+                    'o:errorDetails': [
+                        { detail: 'Update denied' }
+                    ]
+                }
+            }
+        });
+
+        await expect(netsuite.updateAppointment({
+            user,
+            authHeader,
+            appointmentId: 'broken',
+            patchBody: {
+                title: 'Blocked'
+            }
+        })).resolves.toEqual({
+            successful: false,
+            returnMessage: {
+                messageType: 'warning',
+                message: 'Update denied',
+                ttl: 60000
+            }
         });
     });
 
@@ -349,11 +668,12 @@ describe('NetSuite appointment connector', () => {
             .mockResolvedValueOnce({ data: { ok: true } })
             .mockResolvedValueOnce({ data: { ok: true } });
 
-        await expect(netsuite.confirmAppointment({
+        const confirmResult = await netsuite.confirmAppointment({
             user,
             authHeader,
             appointmentId: '5005'
-        })).resolves.toEqual({
+        });
+        expect(confirmResult).toEqual({
             successful: true,
             returnMessage: {
                 messageType: 'success',
@@ -361,12 +681,17 @@ describe('NetSuite appointment connector', () => {
                 ttl: 60000
             }
         });
+        expect(() => AppointmentActionResponseSchema.parse({
+            appointmentId: '5005',
+            ...confirmResult
+        })).not.toThrow();
 
-        await expect(netsuite.cancelAppointment({
+        const cancelResult = await netsuite.cancelAppointment({
             user,
             authHeader,
             appointmentId: '5005'
-        })).resolves.toEqual({
+        });
+        expect(cancelResult).toEqual({
             successful: true,
             returnMessage: {
                 messageType: 'success',
@@ -374,6 +699,10 @@ describe('NetSuite appointment connector', () => {
                 ttl: 60000
             }
         });
+        expect(() => AppointmentActionResponseSchema.parse({
+            appointmentId: '5005',
+            ...cancelResult
+        })).not.toThrow();
 
         expect(axios.patch).toHaveBeenNthCalledWith(
             1,
@@ -387,6 +716,91 @@ describe('NetSuite appointment connector', () => {
             { status: { id: 'CANCELLED' } },
             { headers: { Authorization: authHeader, 'Content-Type': 'application/json' } }
         );
+    });
+
+    test('confirmAppointment and cancelAppointment map provider errors into warnings', async () => {
+        axios.patch
+            .mockRejectedValueOnce({
+                response: {
+                    data: {
+                        'o:errorDetails': [
+                            { detail: 'Confirm denied' }
+                        ]
+                    }
+                }
+            })
+            .mockRejectedValueOnce(new Error('cancel failed'));
+
+        await expect(netsuite.confirmAppointment({
+            user,
+            authHeader,
+            appointmentId: '5006'
+        })).resolves.toEqual({
+            successful: false,
+            returnMessage: {
+                messageType: 'warning',
+                message: 'Confirm denied',
+                ttl: 60000
+            }
+        });
+
+        await expect(netsuite.cancelAppointment({
+            user,
+            authHeader,
+            appointmentId: '5006'
+        })).resolves.toEqual({
+            successful: false,
+            returnMessage: {
+                messageType: 'warning',
+                message: 'Error cancelling appointment',
+                ttl: 60000
+            }
+        });
+    });
+
+    test('listAppointments normalizes sparse calendar events and attendee rows', async () => {
+        axios.get.mockResolvedValueOnce({
+            data: {
+                data: [
+                    {
+                        id: 9001,
+                        attendee: {
+                            items: [
+                                { attendee: null },
+                                { attendee: { id: 801 } },
+                                {}
+                            ]
+                        },
+                        attendees: [
+                            {},
+                            { id: 802 }
+                        ]
+                    }
+                ]
+            }
+        });
+
+        await expect(netsuite.listAppointments({
+            user,
+            authHeader
+        })).resolves.toEqual({
+            appointments: [
+                {
+                    thirdPartyAppointmentId: '9001',
+                    id: '9001',
+                    title: '',
+                    description: '',
+                    startTimeUtc: null,
+                    durationMinutes: 0,
+                    status: undefined,
+                    contactId: '',
+                    attendees: [
+                        { id: '802', name: '', type: '' },
+                        { id: '801', name: '', type: '' }
+                    ]
+                }
+            ]
+        });
     });
 });
 

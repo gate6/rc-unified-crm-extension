@@ -2,7 +2,7 @@
 
 <div class="solution-header" markdown>
 
-### Never Miss a Detail. Never Manually Log a Call Again. 
+### <span class="solution-header__lead">Never Miss a Detail.</span> <span class="solution-header__punch">Never Manually Log a Call Again.</span>
 
 Your CRM is only as valuable as the data inside it. When reps are forced to manually log every call, text, and note, data gets lost, errors creep in, and productivity stalls. **App Connect** automates the entire documentation process, ensuring that every interaction is captured with 100% accuracy, every time.
 
@@ -24,7 +24,7 @@ Stop chasing "ghost calls" that aren't in the system. App Connect bridges the ga
 
 ### Advanced: Auto-Logging Rules & Conflict Resolution
 
-Large organizations often face "Logging Conflicts"—where a phone number matches multiple records or no record at all. App Connect 2.0 introduces **Unattended Conflict Resolution** to keep your data flowing without interrupting your reps.
+Large organizations often face "Logging Conflicts"—where a phone number matches multiple records or no record at all. App Connect introduces **Unattended Conflict Resolution** to keep your data flowing without interrupting your reps.
 
 * **Smart Auto-Matching:** Define rules to resolve conflicts automatically without user intervention.
     * **Last Modified:** Automatically log the call to the contact record that was most recently updated in your CRM.

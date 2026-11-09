@@ -6,7 +6,7 @@ title: ServiceTitan by Gate6 — App Connect
 
 <div class="bld-hero">
   <div class="bld-hero__logo">
-    <img src="../../img/crm-logo-servicetitan.png" alt="ServiceTitan">
+    <img src="../../img/crm-logos-servicetitan.png" alt="ServiceTitan">
   </div>
   <div>
     <div class="bld-hero__category">Field Service Management</div>
@@ -14,17 +14,13 @@ title: ServiceTitan by Gate6 — App Connect
   </div>
 </div>
 
-!!! warning "Coming Soon — Beta Access Available"
-    This integration has not yet been released. To participate in the early beta, reach out to Gate6 directly at [gate6.com/contact-us](https://www.gate6.com/contact-us/).
-
-!!! info "Requires App Connect 2.0"
-    This integration is only available in [App Connect 2.0](../2.0/index.md). Make sure you have the latest version installed before getting started.
-
-## About this integration
-
 ServiceTitan is the operating system for the trades — used by plumbing, HVAC, electrical, and other home service businesses to manage dispatch, jobs, customers, and revenue. Gate6's App Connect connector brings RingEX communications into ServiceTitan, logging every call and SMS against the right customer and job record so your team has a complete communication history alongside their service work.
 
 Gate6 built this connector for the communication-heavy workflows that define the home services industry, where every missed call or unlogged interaction is a potential lost job.
+
+<div class="ac-v5-video__wrap">
+<iframe src="https://player.vimeo.com/video/1202504235?badge=0&amp;autopause=0&amp;player_id=0&amp;app_id=58479" allow="autoplay; fullscreen; picture-in-picture; clipboard-write; encrypted-media" title="ServiceTitan by Gate6 demo"></iframe>
+</div>
 
 ## Features
 
@@ -39,17 +35,8 @@ Gate6 built this connector for the communication-heavy workflows that define the
 
 - An active RingEX account
 - ServiceTitan subscription
-- App Connect 2.0 or later
 - Gate6 connector license
 
-## Setup
+## Setup and configuration
 
-Contact Gate6 to get started. Their team will walk you through licensing, installation, and configuration for your ServiceTitan environment.
-
-<div class="bld-cta">
-  <div>
-    <div class="bld-cta__title">Interested in the beta?</div>
-    <p class="bld-cta__desc">This integration is coming soon. Reach out to Gate6 to express interest in participating in the early beta program.</p>
-  </div>
-  <a href="https://www.gate6.com/contact-us/" class="bld-cta__btn" target="_blank" rel="noopener">Contact Gate6 →</a>
-</div>
+The ServiceTitan integration is available directly from within App Connect — no need to contact Gate6 first. Open the extension, go to **More > Settings**, select **ServiceTitan** from the list of connectors, and click "Connect." Follow the on-screen instructions to finish setup.

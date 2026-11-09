@@ -4,7 +4,7 @@ App Connect has the ability to automatically log calls. How exactly this feature
 
 ## Client-side vs server-side logging
 
-The main difference between these two options is when the call is logged. When using App Connect's basic client-side logging feature (this is the default configuration) calls are only logged when the App Connect window is open. Conversely, when server-side call logging is enbaled, calls are logged in real-time, the moment the call ends. 
+The main difference between these two options is when the call is logged. When using App Connect's basic client-side logging feature (this is the default configuration) calls are only logged when the App Connect window is open. Conversely, when server-side call logging is enabled, calls are logged in real-time, the moment the call ends. 
 
 |                                             | Client-side        | Server-side        |
 |---------------------------------------------|--------------------|--------------------|
@@ -43,15 +43,15 @@ If you wish to utilize [server-side call logging](server-side-logging.md), the s
 
 ### Retroactively logging calls
 
-Automatic call logging allows for calls to be logged, even if you are not actively using your CRM, or taking calls through App Connect. However, there is one key restriction everyone should be aware of: calls cannot be logged if App Connect is closed. Luckily, when you open App Connect, and if automatic call logging is enabled, then App Connect will attempt to log any calls that were not logged while it was closed. 
+Automatic call logging allows for calls to be logged, even if you are not actively using your CRM, or taking calls through App Connect. However, there is one key restriction everyone should be aware of: calls cannot be logged if App Connect is closed. When you open App Connect, and if automatic call logging is enabled, App Connect attempts to log calls that were not logged while it was closed. It continues checking for unlogged calls for as long as the App Connect window remains open.
 
 !!! info "Retroactively logging calls may take time"
-	To help prevent server overload, App Connect will retroactively log calls in the background slowly over time, processing calls in groups of ten every minute for ten minutes. Therefore, it will only attempt to log 100 calls in this way. If you failed to log more than 100, then the remainder will need to be logged manually. 
+	To help prevent server overload, App Connect retroactively logs calls in the background, checking every ten minutes and processing up to ten matched calls during each check. If more calls remain, App Connect continues processing them during later checks while its window is open.
 
 You can disable retroactive call logging under "Call and SMS logging" settings area. 
 
 <figure markdown>
-  ![Disable retroactive call logging](../img/retroactive-logging.png){ .mw-400 }
+  ![Disable retroactive call logging](../img/logging-calls-retroactive.png){ .mw-400 }
 </figure>
 
 ### Automatically resolving logging conflicts

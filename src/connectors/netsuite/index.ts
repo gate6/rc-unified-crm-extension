@@ -6,9 +6,9 @@ const axios = /** @type {any} */ (require('axios'));
 const moment = /** @type {any} */ (require('moment'));
 const url = /** @type {any} */ (require('url'));
 const { parsePhoneNumber } = /** @type {any} */ (require('awesome-phonenumber'));
-const { LOG_DETAILS_FORMAT_TYPE } = /** @type {any} */ (require('../../../packages/core/lib/constants'));
-const logger = /** @type {any} */ (require('../../../packages/core/lib/logger'));
-const { handleDatabaseError } = /** @type {any} */ (require('../../../packages/core/lib/errorHandler'));
+const { LOG_DETAILS_FORMAT_TYPE } = /** @type {any} */ (require('@app-connect/core/lib/constants'));
+const logger = /** @type {any} */ (require('@app-connect/core/lib/logger'));
+const { handleDatabaseError } = /** @type {any} */ (require('@app-connect/core/lib/errorHandler'));
 function getAuthType() {
     return 'oauth';
 }
@@ -58,7 +58,7 @@ async function getUserInfo({ authHeader, query }) {
             });
             oneWorldEnabled = oneWorldLicenseResponse?.data?.oneWorldEnabled;
         } catch (error) {
-            logger.error({ message: "Error in getting OneWorldLicense", stack: error.stack });
+            logger.error("Error in getting OneWorldLicense", { stack: error.stack });
             const subsidiaryId = getCurrentLoggedInUserResponse?.data?.subsidiary;
             if (subsidiaryId !== undefined && subsidiaryId !== '') {
                 oneWorldEnabled = true;
@@ -113,7 +113,7 @@ async function getUserInfo({ authHeader, query }) {
             }
 
         } catch (error) {
-            logger.error({ message: "Error in getting permission set", stack: error.stack });
+            logger.error("Error in getting permission set", { stack: error.stack });
         }
         // Validate that we have the required NetSuite parameters
         if (!query.entity || !query.company) {
@@ -148,7 +148,7 @@ async function getUserInfo({ authHeader, query }) {
         };
     } catch (error) {
         const errorDetails = netSuiteErrorDetails(error, "Could not load user information");
-        logger.error({ message: "Error in getting employee information", Path: error?.request?.path, Host: error?.request?.host, errorDetails, responseHeader: error?.response?.headers });
+        logger.error("Error in getting employee information", { status: error?.response?.status, errorDetails });
         return {
             successful: false,
             returnMessage: {
@@ -195,7 +195,7 @@ async function getUserList({ user, authHeader }) {
         }
         return userList;
     } catch (error) {
-        logger.error({ message: "Error in getting user list", errorDetails: netSuiteErrorDetails(error, "Error in getting user list") });
+        logger.error("Error in getting user list", { errorDetails: netSuiteErrorDetails(error, "Error in getting user list") });
         return [];
     }
 }
@@ -275,7 +275,7 @@ async function upsertCallDisposition({ user, existingCallLog, authHeader, dispos
 
         return { logId: existingCallLogId };
     } catch (error) {
-        logger.error({ message: "Error in upsertCallDisposition", stack: error.stack });
+        logger.error("Error in upsertCallDisposition", { stack: error.stack });
     }
 }
 
@@ -345,7 +345,7 @@ async function handleDispositionNote({
             return sanitizedNote;
         }
     } catch (error) {
-        logger.error({ message: `Error in logging calls against ${dispositionType}`, stack: error.stack });
+        logger.error(`Error in logging calls against ${dispositionType}`, { stack: error.stack });
         throw error;
     }
 }
@@ -449,7 +449,7 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
                                         }
                                     }
                                 } catch (error) {
-                                    logger.error({ message: "Error in SalesOrder/Opportunity in contact", stack: error.stack });
+                                    logger.error("Error in SalesOrder/Opportunity in contact", { stack: error.stack });
                                 }
                             }
                             matchedContactInfo.push({
@@ -470,7 +470,7 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
                         }
                     }
                 })().catch(error => {
-                    logger.error({ message: 'Error in contact search', stack: error.stack });
+                    logger.error('Error in contact search', { stack: error.stack });
                 }));
             }
 
@@ -509,7 +509,7 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
                                     }
                                 }
                             } catch (error) {
-                                logger.error({ message: "Error in SalesOrder/Opportunity search", stack: error.stack });
+                                logger.error("Error in SalesOrder/Opportunity search", { stack: error.stack });
                             }
                             let firstName = result.firstname ?? '';
                             let middleName = result.middlename ?? '';
@@ -533,7 +533,7 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
                         }
                     }
                 })().catch(error => {
-                    logger.error({ message: 'Error in customer search', stack: error.stack });
+                    logger.error('Error in customer search', { stack: error.stack });
                 }));
             }
 
@@ -567,7 +567,7 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
                         }
                     }
                 })().catch(error => {
-                    logger.error({ message: 'Error in vendor search', stack: error.stack });
+                    logger.error('Error in vendor search', { stack: error.stack });
                 }));
             }
 
@@ -595,7 +595,7 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
             matchedContactInfo,
         };
     } catch (error) {
-        logger.error({ message: "Error in finding contact", stack: error.stack });
+        logger.error("Error in finding contact", { stack: error.stack });
         let errorMessage = netSuiteErrorDetails(error, "Contact not found");
         errorMessage += ' OR Permission violation: You need the "Lists -> Contact -> FULL, Lists -> Customers -> FULL" permission to access this page.';
         return {
@@ -690,7 +690,7 @@ async function findContactWithName({ user, authHeader, name }) {
             return response.data?.items ?? [];
         }
         catch (error) {
-            logger.error({ message: 'NetSuite findContactWithName SuiteQL query failed', query, stack: error.stack, errorResponse: error.response?.data });
+            logger.error('NetSuite findContactWithName SuiteQL query failed', { status: error.response?.status, errorDetails: netSuiteErrorDetails(error, 'SuiteQL query failed'), stack: error.stack });
             return [];
         }
     };
@@ -726,7 +726,7 @@ async function findContactWithName({ user, authHeader, name }) {
                     }
                 }
                 catch (error) {
-                    logger.error({ message: 'Error in SalesOrder/Opportunity in contact', stack: error.stack });
+                    logger.error('Error in SalesOrder/Opportunity in contact', { stack: error.stack });
                 }
             }
             pushUniqueResult({
@@ -793,7 +793,7 @@ async function findContactWithName({ user, authHeader, name }) {
                         }
                     }
                 } catch (error) {
-                    logger.error({ message: "Error in SalesOrder/Opportunity search", stack: error.stack });
+                    logger.error("Error in SalesOrder/Opportunity search", { stack: error.stack });
                 }
                 pushUniqueResult({
                     id: result.id,
@@ -836,7 +836,7 @@ async function createCallLog({ user, contactInfo, authHeader, callLog, additiona
             startTimeSLot = callStartTime.format('HH:mm');
 
         } catch (error) {
-            logger.error({ message: "Error in getting timezone", stack: error.stack });
+            logger.error("Error in getting timezone", { stack: error.stack });
         }
         const callEndTime = (callLog.duration === 'pending') ? moment(callStartTime) : moment(callStartTime).add(callLog.duration, 'seconds');
         let endTimeSlot = callEndTime.format('HH:mm');
@@ -932,7 +932,7 @@ async function createCallLog({ user, contactInfo, authHeader, callLog, additiona
             try {
                 await attachFileWithPhoneCall({ callLogId, transcript, authHeader, user, fileName: title });
             } catch (error) {
-                logger.error({ message: "Error in attaching file with phone call", stack: error.stack });
+                logger.error("Error in attaching file with phone call", { stack: error.stack });
             }
         }
         return {
@@ -1055,7 +1055,7 @@ async function updateCallLog({ user, existingCallLog, authHeader, subject, note,
                 startTimeSLot = callStartTime.format('HH:mm');
 
             } catch (error) {
-                logger.error({ message: "Error in getting timezone in updateCallLog", stack: error.stack });
+                logger.error("Error in getting timezone in updateCallLog", { stack: error.stack });
             }
             const callEndTime = moment(callStartTime).add(duration, 'seconds');
             let endTimeSlot = callEndTime.format('HH:mm');
@@ -1087,7 +1087,7 @@ async function updateCallLog({ user, existingCallLog, authHeader, subject, note,
             try {
                 await attachFileWithPhoneCall({ callLogId: existingLogId, transcript, authHeader, user, fileName: subject });
             } catch (error) {
-                logger.error({ message: "Error in attaching file with phone call", stack: error.stack });
+                logger.error("Error in attaching file with phone call", { stack: error.stack });
             }
         }
         return {
@@ -1099,7 +1099,7 @@ async function updateCallLog({ user, existingCallLog, authHeader, subject, note,
             }
         };
     } catch (error) {
-        logger.error({ message: "Error in updating call log", stack: error.stack });
+        logger.error("Error in updating call log", { stack: error.stack });
         return {
             successful: false,
             returnMessage: {
@@ -1191,7 +1191,7 @@ async function createMessageLog({ user, contactInfo, correspondents, sharedSMSLo
                     headers: { 'Authorization': authHeader }
                 });
             } catch (error) {
-                logger.error({ message: "Error in logging calls against salesOrder", stack: error.stack });
+                logger.error("Error in logging calls against salesOrder", { stack: error.stack });
             }
         }
         return {
@@ -1737,7 +1737,7 @@ function netSuiteErrorDetails(error, message) {
         }
         return concatenatedErrorDetails.length > 0 ? concatenatedErrorDetails : message;
     } catch (error) {
-        logger.error({ message: "Error in netSuiteErrorDetails", stack: error.stack });
+        logger.error("Error in netSuiteErrorDetails", { stack: error.stack });
         return message;
     }
 }
@@ -1821,7 +1821,7 @@ function extractNoteIdFromNote({ note, targetSalesOrderId }) {
         }
         return undefined; // if not found
     } catch (error) {
-        logger.error({ message: "Error in extractNoteIdFromNote", stack: error.stack });
+        logger.error("Error in extractNoteIdFromNote", { stack: error.stack });
         return undefined;
     }
 
@@ -1845,7 +1845,7 @@ function extractNoteIdFromOpportunityNote({ note, targetOpportunityId }) {
         }
         return undefined; // if not found
     } catch (error) {
-        logger.error({ message: "Error in extractNoteIdFromOpportunityNote", stack: error.stack });
+        logger.error("Error in extractNoteIdFromOpportunityNote", { stack: error.stack });
         return undefined;
     }
 
@@ -1942,7 +1942,7 @@ function truncateAiTranscript({ composedLogDetails, transcript }) {
         }
 
     } catch (error) {
-        logger.error({ message: "Error in upsertTranscript", stack: error.stack });
+        logger.error("Error in upsertTranscript", { stack: error.stack });
     }
     return composedLogDetails;
 }
@@ -1955,7 +1955,7 @@ async function overrideDateTimeInComposedLogDetails({ composedLogDetails, startT
             composedLogDetails = composedLogDetails.replace(dateTimeRegex, `- Date/Time: ${formattedDateTime}`);
         }
     } catch (error) {
-        logger.error({ message: "Error in overrideDateTimeInComposedLogDetails", stack: error.stack });
+        logger.error("Error in overrideDateTimeInComposedLogDetails", { stack: error.stack });
     }
     return composedLogDetails;
 }
@@ -2063,7 +2063,7 @@ function normalizeNetSuiteCalendarEventToAppointment({ calendarEvent, timezoneOf
         description: stripHtmlToPlainText(calendarEvent?.description ?? calendarEvent?.message ?? ''),
         startTimeUtc,
         durationMinutes,
-        status: calendarEvent.status,
+        status: calendarEvent?.status?.id ?? calendarEvent?.status,
         contactId: '',
         attendees
     };
@@ -2236,21 +2236,30 @@ async function createAppointment({ user, authHeader, payload }) {
 
         const location = res?.headers?.location ?? res?.headers?.Location ?? null;
         const createdIdFromLocation = typeof location === 'string' ? location.split('/').filter(Boolean).pop() : null;
-        const createdIdFromBody = res?.data?.id != null ? `${res.data.id}` : null;
+        const createdIdFromBodyRaw = res?.data?.id ?? res?.data?.data?.id;
+        const createdIdFromBody = createdIdFromBodyRaw != null ? `${createdIdFromBodyRaw}` : null;
         const createdId = createdIdFromLocation ?? createdIdFromBody ?? null;
 
-        let event = res?.data?.data ?? res?.data ?? null;
-        if (createdId) {
-            const getRes = await axios.get(`${recordApiBase}/${createdId}`, {
-                headers: { 'Authorization': authHeader }
-            });
-            event = getRes?.data?.data ?? getRes?.data ?? null;
+        if (!createdId) {
+            return {
+                successful: false,
+                returnMessage: {
+                    messageType: 'warning',
+                    message: 'NetSuite did not return the created appointment ID.',
+                    ttl: 60000
+                }
+            };
         }
+
+        const getRes = await axios.get(`${recordApiBase}/${createdId}`, {
+            headers: { 'Authorization': authHeader }
+        });
+        const event = getRes?.data?.data ?? getRes?.data ?? null;
         const appointment = normalizeNetSuiteCalendarEventToAppointment({
             calendarEvent: event,
             timezoneOffset: user?.timezoneOffset
         });
-        return { appointmentId: appointment?.id ?? null, appointment };
+        return { appointmentId: appointment?.id ?? createdId, appointment };
     } catch (error) {
         console.log({ message: 'error', error, errorBody: error.response?.data, o: error.response?.data?.['o:errorDetails'] });
         return {
@@ -2268,70 +2277,75 @@ async function updateAppointment({ user, authHeader, appointmentId, patchBody })
     console.log({ message: 'updateAppointment function called', patchBody, appointmentId });
     const body: any = {};
     try {
-        // Fetch user's timezone via NetSuite API call if not present
-        let timezone = user?.timezoneOffset;
-        if (!timezone) {
-            try {
-                const getTimeZoneUrl = `https://${user.hostname.split(".")[0]}.restlets.api.netsuite.com/app/site/hosting/restlet.nl?script=customscript_gettimezone&deploy=customdeploy_gettimezone`;
-                const timeZoneResponse = await axios.get(getTimeZoneUrl, {
-                    headers: { 'Authorization': authHeader }
-                });
-                timezone = timeZoneResponse?.data?.userTimezone || 'UTC';
-            } catch (err) {
-                timezone = 'UTC'; // fallback
+        const patch = patchBody ?? {};
+        const startUtc = patch.startTime ?? patch.startTimeUtc ?? patch.start_at ?? patch.startDate;
+        const hasStartTimeUpdate = startUtc != null;
+
+        if (hasStartTimeUpdate) {
+            // Resolve a timezone only when the patch actually includes a start time.
+            let timezone = user?.timezoneOffset;
+            if (!timezone) {
+                try {
+                    const getTimeZoneUrl = `https://${user.hostname.split(".")[0]}.restlets.api.netsuite.com/app/site/hosting/restlet.nl?script=customscript_gettimezone&deploy=customdeploy_gettimezone`;
+                    const timeZoneResponse = await axios.get(getTimeZoneUrl, {
+                        headers: { 'Authorization': authHeader }
+                    });
+                    timezone = timeZoneResponse?.data?.userTimezone || 'UTC';
+                } catch (err) {
+                    timezone = 'UTC'; // fallback
+                }
             }
+
+            const durationMinutes = Number(patch.durationMinutes ?? 0);
+            const start = moment.utc(startUtc).tz(timezone);
+            const end = Number.isFinite(durationMinutes)
+                ? moment(start).add(durationMinutes, 'minutes')
+                : null;
+
+            body.startDate = start.format('YYYY-MM-DD');
+            body.startTime = start.format('HH:mm:ss');
+            body.endTime = end ? end.format('HH:mm:ss') : '';
         }
-
-        // Support input (patchBody) in ISO8601 for startTime and durationMinutes
-        let startUtc = patchBody.startTime || patchBody.startTimeUtc || patchBody.start_at || patchBody.startDate || null;
-        let durationMinutes = Number(patchBody.durationMinutes ?? 0);
-
-        // Calculate start/end in local time
-        let start = startUtc ? moment.utc(startUtc).tz(timezone) : null;
-        let end = (start && Number.isFinite(durationMinutes))
-            ? moment(start).add(durationMinutes, 'minutes')
-            : null;
-
-        // Format for NetSuite
-        body.startDate = start ? start.format('YYYY-MM-DD') : '';
-        body.startTime = start ? start.format('HH:mm:ss') : '';
-        body.endTime = end ? end.format('HH:mm:ss') : '';
 
         // Status format for NetSuite
-        if (patchBody.status) {
-            body.status = { id: patchBody.status.toUpperCase() };
+        const statusIdRaw = patch?.status?.id ?? patch?.status;
+        if (typeof statusIdRaw === 'string' && statusIdRaw.trim()) {
+            body.status = { id: statusIdRaw.trim().toUpperCase() };
         }
 
-        // Set message
-        body.message = patchBody.summary || '';
-        body.title = patchBody.title;
-        let attendeeItems = [];
+        if (Object.prototype.hasOwnProperty.call(patch, 'summary')) {
+            body.message = patch.summary ?? '';
+        }
+        else if (Object.prototype.hasOwnProperty.call(patch, 'message')) {
+            body.message = patch.message ?? '';
+        }
+        if (Object.prototype.hasOwnProperty.call(patch, 'title')) {
+            body.title = patch.title;
+        }
 
-        const rawAttendees = Array.isArray(patchBody?.contacts)
-            ? patchBody.contacts
-            : [];
-        attendeeItems = rawAttendees
-            .map((c) => {
-                const id = c.id;
-                console.log({ message: 'id', id });
-                if (id == null || `${id}`.trim() === '') return null;
-                return { attendee: { id: `${id}` } };
-            })
-            .filter(Boolean);
-        // Include empty items to support clearing attendees.
-        body.attendee = { items: attendeeItems };
+        const hasAttendeeUpdate = Array.isArray(patch.contacts);
+        if (hasAttendeeUpdate) {
+            const attendeeItems = patch.contacts
+                .map((contact) => {
+                    const id = contact && typeof contact === 'object' ? contact.id : contact;
+                    console.log({ message: 'id', id });
+                    if (id == null || `${id}`.trim() === '') return null;
+                    return { attendee: { id: `${id}` } };
+                })
+                .filter(Boolean);
+            // An explicitly supplied empty contacts array clears attendees.
+            body.attendee = { items: attendeeItems };
+        }
         console.log({ message: 'body', body });
         const recordUrl = `https://${user.hostname.split(".")[0]}.suitetalk.api.netsuite.com/services/rest/record/v1/calendarEvent/${appointmentId}`;
-        const patchUrl = `${recordUrl}?replace=attendee`
-        const res = await axios.patch(patchUrl, body, {
+        const patchUrl = hasAttendeeUpdate ? `${recordUrl}?replace=attendee` : recordUrl;
+        await axios.patch(patchUrl, body, {
             headers: { 'Authorization': authHeader, 'Content-Type': 'application/json' }
         });
-        const event = res?.data?.data ?? res?.data ?? null;
-        const appointment = normalizeNetSuiteCalendarEventToAppointment({
-            calendarEvent: event,
-            timezoneOffset: user?.timezoneOffset
-        });
-        return { appointment };
+
+        // NetSuite record PATCH requests return 204 No Content. Reload the record so
+        // callers receive the complete updated appointment promised by the contract.
+        return refreshAppointment({ user, authHeader, appointmentId });
     } catch (error) {
         console.log({ message: 'error', error, errorBody: error.response?.data });
         // Print errorDetails from the NetSuite error body for easier debugging

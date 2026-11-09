@@ -1,16 +1,18 @@
-# Setting up App Connect for Insightly
+# Insightly
 
 Growing businesses across the globe rely on Insightly to help them build lasting customer relationships. Insightly delivers a platform that can take businesses to the next level: a powerful CRM, plus marketing automation, a customer service app, and an integration tool.
 
 RingCentral's integration with Insightly helps streamline communications between customers, and helps sales staff to better support them through their entire lifecycle by helping to manage and store communication history with customers, capture important communication metadata and more.
 
-## Install the extension
+<iframe width="825" height="464" src="https://www.youtube.com/embed/5hWvVI12UAc?si=IX1PjO__Njki_60i" title="App Connect for Insightly - quick start" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
+
+## Setup and configuration
+
+### Install the extension
 
 If you have not already done so, begin by [installing App Connect](../getting-started.md) from the Chrome web store. 
 
-<iframe width="825" height="464" src="https://www.youtube.com/embed/5hWvVI12UAc?si=IX1PjO__Njki_60i" title="App Connect for Insightly - quick start" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
-
-## Setup the extension
+### Connect to Insightly
 
 Once the extension has been installed, follow these steps to setup and configure the extension for Insightly. 
 
@@ -20,7 +22,7 @@ Once the extension has been installed, follow these steps to setup and configure
 
 3. Navigate to the Settings screen in App Connect, and find the option labeled "Insightly."
 
-    ![Connect to Insightly](../img/insightly-connect.png){ .mw-400 }
+    ![Connect to Insightly](../img/crm-insightly-connect.png){ .mw-400 }
 
 4. Click the "Connect" button. 
 
@@ -28,12 +30,12 @@ Once the extension has been installed, follow these steps to setup and configure
     * API key
     * API URL
 
-    ![Connect to Insightly](../img/insightly-setup.png){ .mw-400 }
+    ![Connect to Insightly](../img/crm-insightly-setup.png){ .mw-400 }
 
 
 6. Click the "Get API Key" button and the extension will attempt to retrieve these values for you. You may also enter these values manually. In Insightly, navigate to User Settings from the pull down menu in the upper-righthand corner. Scroll down until you see a section labeled "API." Copy and paste your API key and API URL into the corresponding fields. 
 
-    ![Insightly API credentials](../img/insightly-apicreds.png){ .mw-600 }
+    ![Insightly API credentials](../img/crm-insightly-apicreds.png){ .mw-600 }
 
 When you login successfully, the Chrome extension will automatically update to show you are connected to Insightly. If you are connected, the button next to Insightly will say, "logout".
 
@@ -81,7 +83,7 @@ We have found the following formats are commonly used among customers (feel free
 Select or enter up to three different formats used by your company and click "Save." 
 
 <figure markdown>
-  ![Advanced settings with format options](../img/adv-settings-formats.png)
+  ![Advanced settings with format options](../img/settings-advanced-formats.png)
   <figcaption>Phone number formats after being properly filled in.</figcaption>
 </figure>
 

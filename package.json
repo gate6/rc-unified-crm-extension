@@ -1,6 +1,6 @@
 {
   "name": "rc-unified-crm-extension-server",
-  "version": "1.7.37",
+  "version": "2.0.5",
   "description": "RingCentral App Connect",
   "main": ".ts-build/src/index.js",
   "types": ".ts-build/src/index.d.ts",
@@ -19,8 +19,15 @@
     "test:root:raw": "set NODE_ENV=test&&jest --config ./.ts-build/jest.config.js --forceExit -i",
     "test:e2e": "npm run build:ts && set NODE_ENV=test&&jest --config ./.ts-build/jest.e2e.config.js --runInBand",
     "test-coverage": "npm run build:ts && node ./.ts-build/scripts/run-coverage.js",
+    "generate:openapi-contract": "tsx scripts/generate-openapi-contract.ts",
+    "generate:openapi-public": "node scripts/generate-public-openapi.cjs",
+    "generate:openapi": "npm run generate:openapi-contract && npm run generate:openapi-public",
+    "check:openapi-contract": "tsx scripts/generate-openapi-contract.ts --check",
+    "check:openapi-public": "node scripts/generate-public-openapi.cjs --check",
+    "lint:openapi": "npm run check:openapi-contract && npm run check:openapi-public && redocly lint app-connect@v1 --format=stylish && redocly lint app-connect-public@v1 --format=stylish && redocly lint plugin-server@v1 --format=stylish",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "typecheck:core": "tsc -p packages/core/tsconfig.json --noEmit",
+    "typecheck:contracts": "tsc -p tsconfig.contracts.json --noEmit",
     "clean:ts": "node -e \"require('fs').rmSync('.ts-build',{recursive:true,force:true})\"",
     "build:ts": "npm run clean:ts && tsc -p tsconfig.build.json && node ./.ts-build/scripts/copy-ts-assets.js",
     "build-local": "npm run build:ts && node ./.ts-build/scripts/build.js",
@@ -71,8 +78,9 @@
     "shortid": "^2.2.17"
   },
   "devDependencies": {
+    "@apidevtools/swagger-parser": "^12.1.0",
     "@eslint/js": "^9.22.0",
-    "@octokit/rest": "^19.0.5",
+    "@redocly/cli": "^2.37.0",
     "@types/jest": "^29.5.14",
     "@types/node": "^20.19.0",
     "commander": "^9.4.1",
@@ -89,13 +97,20 @@
     "serverless-deployment-bucket": "^1.6.0",
     "serverless-plugin-log-retention": "^2.1.0",
     "shelljs": "^0.8.5",
-    "simple-git": "^3.14.1",
+    "simple-git": "^3.36.0",
     "sqlite3": "^5.1.7",
     "supertest": "^6.3.1",
+    "tsx": "^4.23.0",
     "typescript": "^5.6.3"
   },
   "overrides": {
-    "js-object-utilities": "2.2.1"
+    "@tootallnate/once": "2.0.1",
+    "dynamodb-local": {
+      "tar": "7.5.19"
+    },
+    "fast-xml-parser": "5.9.3",
+    "js-object-utilities": "2.2.1",
+    "qs": "6.15.2"
   },
   "bugs": {
     "url": "https://github.com/ringcentral/rc-unified-crm-extension/issues"
