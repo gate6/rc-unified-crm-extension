@@ -25,6 +25,12 @@ const { trackAnalytics } = require('../shared/analytics');
 const phoneWriteback = require('../shared/phoneWriteback');
 const userMapping = require('../shared/userMapping');
 const caseLink = require('../servicenow-core/caseLink');
+const { isCaseLinkingEnabledForCompany } = require('../servicenow-core/companySettings');
+const { runMigrations } = require('../servicenow-models/migrations');
+
+// Bring the ServiceNow database schema up to date on every start (adds missing columns only;
+// never throws, and is retried on first use if the database isn't reachable yet).
+runMigrations(sequelize);
 const serviceNowApiClient = axios.create();
 
 function stringifyForLog(value, maxLength = 1200) {
@@ -1067,18 +1073,24 @@ async function createCallLog({ user, contactInfo, authHeader, callLog, note, add
     const receivedNumber = phoneWriteback.resolveCounterpartyNumber({ callLog });
     await appendContactNumberIfNew({ hostname, authHeader, contactTable, contactInfo, receivedNumber, logPrefix: '[ServiceNow] createCallLog:' });
 
-    // Link the call to the contact's Customer Service case (agreed rules in caseLink.ts).
-    // Never fails the log: without a matching case the call stays on the contact as before.
+    // Link the call to the contact's Customer Service case (agreed rules in caseLink.ts), only for
+    // companies with caseLinking turned on. Never fails the log: without a matching case the call
+    // stays on the contact as before.
+    // When the call was logged on behalf of an agent who has no user mapping, the handling agent
+    // is unknown (assigned_to fell back to the connected admin), so skip the "assigned to agent" rule.
+    const handlingAgentKnown = !additionalSubmission?.isAssignedToUser || !!assignedCrmUserId;
     const linkedCase = await caseLink.linkCallToCase({
+        enabled: await isCaseLinkingEnabledForCompany({ sequelize, companyId: companyData?.id }),
         client: serviceNowApiClient,
         hostname,
         authHeader,
         interactionSysId: addLogRes.data.result.sys_id,
         interactionNumber: addLogRes.data.result.number,
         contactId: contactInfo?.id,
-        agentId: postBody.assigned_to,
+        agentId: handlingAgentKnown ? postBody.assigned_to : null,
         agentName: effectiveRcUserName,
-        callLog
+        callLog,
+        includeRecording: user.userSettings?.addCallLogRecording?.value ?? true
     });
 
     apiLog.logSuccess('ServiceNow', 'createCallLog', { logId: addLogRes.data.result.sys_id, contactId: contactInfo?.id, caseNumber: linkedCase?.caseNumber, apiEndpoint: `https://${hostname}/api/now/table/interaction` });
@@ -1407,7 +1419,10 @@ async function updateCallLog({ user, existingCallLog, authHeader, recordingLink,
     // Only the first time: later updates resend the same link, which is then already in the note.
     const decodedRecordingLink = recordingLink ? decodeURIComponent(recordingLink) : '';
     if (decodedRecordingLink && (user.userSettings?.addCallLogRecording?.value ?? true) && !originalNote.includes(decodedRecordingLink)) {
+        // A failed company lookup must not fail the update; it just means no case note.
+        const recordingCompany = await findCompany({ rcAccountId: user.rcAccountId, hostname }).catch(() => null);
         await caseLink.addRecordingToLinkedCases({
+            enabled: await isCaseLinkingEnabledForCompany({ sequelize, companyId: recordingCompany?.id }),
             client: serviceNowApiClient,
             hostname,
             authHeader,

@@ -23,10 +23,8 @@ const REASON_TEXT = {
     recently_closed: 'The contact had no open case; this case was closed or resolved recently.'
 };
 
-// Off only when SERVICENOW_CASE_LINKING is explicitly 'false'.
-function isCaseLinkingEnabled() {
-    return String(process.env.SERVICENOW_CASE_LINKING ?? 'true').trim().toLowerCase() !== 'false';
-}
+// Whether linking is on is decided per company by the caller (companies.caseLinking, off by
+// default — see companySettings.ts) and passed in as `enabled`.
 
 function recentClosedDays() {
     const days = Number(process.env.SERVICENOW_CASE_RECENT_CLOSED_DAYS);
@@ -107,7 +105,7 @@ async function findUserName({ client, hostname, authHeader, userId }) {
     }
 }
 
-function buildCaseWorkNote({ callLog, agentName, interactionNumber, reason, closedWithinDays }) {
+function buildCaseWorkNote({ callLog, agentName, interactionNumber, reason, closedWithinDays, includeRecording = true }) {
     const lines = [`RingCentral call linked to this case`];
     if (interactionNumber) lines.push(`Interaction: ${interactionNumber}`);
     if (callLog?.direction) lines.push(`Direction: ${callLog.direction}`);
@@ -115,7 +113,7 @@ function buildCaseWorkNote({ callLog, agentName, interactionNumber, reason, clos
     if (callLog?.duration !== undefined && callLog?.duration !== null) lines.push(`Duration: ${callLog.duration} seconds`);
     if (callLog?.result) lines.push(`Result: ${callLog.result}`);
     if (agentName) lines.push(`Agent: ${agentName}`);
-    if (callLog?.recording?.link) lines.push(`Recording: ${callLog.recording.link}`);
+    if (includeRecording && callLog?.recording?.link) lines.push(`Recording: ${callLog.recording.link}`);
     const reasonText = reason === 'recently_closed'
         ? `The contact had no open case; this case was closed or resolved in the last ${closedWithinDays} day(s).`
         : REASON_TEXT[reason];
@@ -124,9 +122,11 @@ function buildCaseWorkNote({ callLog, agentName, interactionNumber, reason, clos
 }
 
 // Finds the right case, links the interaction to it and adds a work note on the case.
-// Returns { caseSysId, caseNumber, reason } or null. Never throws.
-async function linkCallToCase({ client, hostname, authHeader, interactionSysId, interactionNumber, contactId, agentId, agentName, callLog }) {
-    if (!isCaseLinkingEnabled() || !interactionSysId || !contactId) return null;
+// agentId: the ServiceNow user who handled the call, or null when unknown (then the
+// "assigned to the agent" rule is skipped). includeRecording follows the user's
+// "add recording" setting. Returns { caseSysId, caseNumber, reason } or null. Never throws.
+async function linkCallToCase({ enabled, client, hostname, authHeader, interactionSysId, interactionNumber, contactId, agentId, agentName, callLog, includeRecording = true }) {
+    if (enabled !== true || !interactionSysId || !contactId) return null;
     const closedWithinDays = recentClosedDays();
     let selected = null;
     try {
@@ -160,7 +160,7 @@ async function linkCallToCase({ client, hostname, authHeader, interactionSysId, 
     try {
         await client.patch(
             `https://${hostname}/api/now/table/${CASE_TABLE}/${caseRecord.sys_id}`,
-            { work_notes: buildCaseWorkNote({ callLog, agentName: resolvedAgentName, interactionNumber, reason, closedWithinDays }) },
+            { work_notes: buildCaseWorkNote({ callLog, agentName: resolvedAgentName, interactionNumber, reason, closedWithinDays, includeRecording }) },
             { headers: { Authorization: authHeader }, _operation: 'linkCallToCase' }
         );
     }
@@ -176,8 +176,8 @@ async function linkCallToCase({ client, hostname, authHeader, interactionSysId, 
 // A recording often arrives after the call was logged (auto-log adds it on a later update).
 // Post it on the case(s) this interaction is linked to, so the case history has it too.
 // Returns the case sys_ids that got the note. Never throws.
-async function addRecordingToLinkedCases({ client, hostname, authHeader, interactionSysId, interactionNumber, recordingLink }) {
-    if (!isCaseLinkingEnabled() || !interactionSysId || !recordingLink) return [];
+async function addRecordingToLinkedCases({ enabled, client, hostname, authHeader, interactionSysId, interactionNumber, recordingLink }) {
+    if (enabled !== true || !interactionSysId || !recordingLink) return [];
     let caseIds = [];
     try {
         const query = `interaction=${interactionSysId}^document_table=${CASE_TABLE}`;
@@ -223,8 +223,7 @@ module.exports = {
     selectCaseForCall,
     buildCaseWorkNote,
     linkCallToCase,
-    addRecordingToLinkedCases,
-    isCaseLinkingEnabled
+    addRecordingToLinkedCases
 };
 
 export {};
