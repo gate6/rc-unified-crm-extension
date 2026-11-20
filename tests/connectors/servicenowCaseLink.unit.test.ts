@@ -185,6 +185,69 @@ describe('linkCallToCase', () => {
 
         await expect(caseLink.linkCallToCase(args)).resolves.toBeNull();
     });
+
+    // RCI-85: ServiceNow answers 200 on a closed (read-only) case but drops the work note.
+    test('closed case that ignores the note: the note and reason go on the interaction', async () => {
+        const closedCase = snCase({ sys_id: 'c6', number: 'CS0001006', active: 'false', sys_mod_count: '7', closed_at: moment.utc().format('YYYY-MM-DD HH:mm:ss') });
+        let interactionNote = null;
+        nock(SN).get('/api/now/table/sn_customerservice_case').query(true).reply(200, { result: [closedCase] });
+        nock(SN).post('/api/now/table/interaction_related_record').reply(201, { result: { sys_id: 'rel-1' } });
+        nock(SN).patch('/api/now/table/sn_customerservice_case/c6').reply(200, { result: { sys_id: 'c6', sys_mod_count: '7' } });
+        nock(SN).patch('/api/now/table/interaction/int-1', body => { interactionNote = body; return true; }).reply(200, { result: { sys_id: 'int-1' } });
+
+        const result = await caseLink.linkCallToCase(args);
+
+        expect(result).toEqual({ caseSysId: 'c6', caseNumber: 'CS0001006', reason: 'recently_closed' });
+        expect(interactionNote.work_notes).toMatch(/^RingCentral call linked to case CS0001006/);
+        expect(interactionNote.work_notes).toContain('closed or resolved in the last 3 day(s)');
+        expect(interactionNote.work_notes).toContain('does not allow notes on CS0001006');
+        expect(caseLink.isCaseLinkNote(interactionNote.work_notes)).toBe(true);
+    });
+
+    test('note saved on the case (mod count went up): nothing is added to the interaction', async () => {
+        const interactionNote = nock(SN).patch('/api/now/table/interaction/int-1').reply(200, { result: { sys_id: 'int-1' } });
+        nock(SN).get('/api/now/table/sn_customerservice_case').query(true).reply(200, { result: [{ ...openCase(), sys_mod_count: '3' }] });
+        nock(SN).post('/api/now/table/interaction_related_record').reply(201, { result: { sys_id: 'rel-1' } });
+        nock(SN).patch('/api/now/table/sn_customerservice_case/c1').reply(200, { result: { sys_id: 'c1', sys_mod_count: '4' } });
+
+        await caseLink.linkCallToCase(args);
+
+        expect(interactionNote.isDone()).toBe(false);
+    });
+
+    test('case note fails outright: the note goes on the interaction', async () => {
+        const interactionNote = nock(SN).patch('/api/now/table/interaction/int-1').reply(200, { result: { sys_id: 'int-1' } });
+        nock(SN).get('/api/now/table/sn_customerservice_case').query(true).reply(200, { result: [openCase()] });
+        nock(SN).post('/api/now/table/interaction_related_record').reply(201, { result: { sys_id: 'rel-1' } });
+        nock(SN).patch('/api/now/table/sn_customerservice_case/c1').reply(403, { error: { message: 'no access' } });
+
+        await caseLink.linkCallToCase(args);
+
+        expect(interactionNote.isDone()).toBe(true);
+    });
+
+    // RCI-87: RingCentral sent the recording file but no link; the file was attached to the interaction.
+    test('no recording link but the file was attached: the case note points to the interaction', async () => {
+        let noteBody = null;
+        nock(SN).get('/api/now/table/sn_customerservice_case').query(true).reply(200, { result: [openCase()] });
+        nock(SN).post('/api/now/table/interaction_related_record').reply(201, { result: { sys_id: 'rel-1' } });
+        nock(SN).patch('/api/now/table/sn_customerservice_case/c1', body => { noteBody = body; return true; }).reply(200, { result: { sys_id: 'c1' } });
+
+        await caseLink.linkCallToCase({ ...args, callLog: { ...callLog, recording: { downloadUrl: 'https://media.test/1' } }, recordingAttached: true });
+
+        expect(noteBody.work_notes).toContain('Recording: attached to interaction IMS0001');
+    });
+
+    test('no recording link and nothing attached: no recording line', async () => {
+        let noteBody = null;
+        nock(SN).get('/api/now/table/sn_customerservice_case').query(true).reply(200, { result: [openCase()] });
+        nock(SN).post('/api/now/table/interaction_related_record').reply(201, { result: { sys_id: 'rel-1' } });
+        nock(SN).patch('/api/now/table/sn_customerservice_case/c1', body => { noteBody = body; return true; }).reply(200, { result: { sys_id: 'c1' } });
+
+        await caseLink.linkCallToCase({ ...args, callLog: { ...callLog, recording: undefined } });
+
+        expect(noteBody.work_notes).not.toContain('Recording:');
+    });
 });
 
 describe('addRecordingToLinkedCases', () => {
@@ -388,11 +451,12 @@ describe('ServiceNow updateCallLog adds a late recording to the case', () => {
         expect(caseNote.isDone()).toBe(true);
     });
 
-    test('does not post again when the recording is already on the call log', async () => {
+    test('does not post again when the recording and details are already on the call log', async () => {
         const { servicenow } = mockConnector();
+        const { secondsToHoursMinutesSeconds } = require('@app-connect/core/lib/util');
         mockInteraction();
         nock(SN).get('/api/now/table/sys_journal_field').query(true)
-            .reply(200, { result: [{ value: '- Call recording link: https://rec.test/1\n', sys_created_on: '2026-11-12 10:00:00' }] });
+            .reply(200, { result: [{ value: `- Result: Completed\n- Duration: ${secondsToHoursMinutesSeconds(30)}\n- Call recording link: https://rec.test/1\n`, sys_created_on: '2026-11-12 10:00:00' }] });
         const linkLookup = nock(SN).get('/api/now/table/interaction_related_record').query(true).reply(200, { result: [] });
 
         await servicenow.updateCallLog({ user, existingCallLog, authHeader: 'Bearer t', recordingLink: encodeURIComponent('https://rec.test/1'), duration: 30, result: 'Completed' });
@@ -410,6 +474,58 @@ describe('ServiceNow updateCallLog adds a late recording to the case', () => {
         await servicenow.updateCallLog({ user, existingCallLog, authHeader: 'Bearer t', recordingLink: encodeURIComponent('https://rec.test/1'), duration: 30, result: 'Completed' });
 
         expect(linkLookup.isDone()).toBe(false);
+    });
+
+    test('does not post the recording again when the call log has it in its encoded form', async () => {
+        const { servicenow } = mockConnector();
+        const { secondsToHoursMinutesSeconds } = require('@app-connect/core/lib/util');
+        const encodedLink = 'https://ringcentral.github.io/ringcentral-media-reader/?media=https%3A%2F%2Fmedia.ringcentral.com%2Frecording%2F1%2Fcontent';
+        mockInteraction();
+        nock(SN).get('/api/now/table/sys_journal_field').query(true)
+            .reply(200, { result: [{ value: `- Result: Completed\n- Duration: ${secondsToHoursMinutesSeconds(30)}\n- Call recording link: ${encodedLink}\n`, sys_created_on: '2026-11-12 10:00:00' }] });
+        const linkLookup = nock(SN).get('/api/now/table/interaction_related_record').query(true).reply(200, { result: [] });
+
+        await servicenow.updateCallLog({ user, existingCallLog, authHeader: 'Bearer t', recordingLink: encodedLink, duration: 30, result: 'Completed' });
+
+        expect(linkLookup.isDone()).toBe(false);
+    });
+
+    // RCI-86: auto-log logs the call while it is still going (2 s, "CallConnected"); the final
+    // details arrive in an update and must reach the case too.
+    test('posts the final duration and result on the case when the update changes them', async () => {
+        const { servicenow } = mockConnector();
+        mockInteraction();
+        let caseNote = null;
+        nock(SN).get('/api/now/table/sys_journal_field').query(true)
+            .reply(200, { result: [{ value: '- Result: CallConnected\n- Duration: 2 seconds\n', sys_created_on: '2026-11-12 10:00:00' }] });
+        nock(SN).get('/api/now/table/interaction_related_record').query(true)
+            .reply(200, { result: [{ interaction: 'int-1', document_table: 'sn_customerservice_case', document_id: 'c1' }] });
+        nock(SN).patch('/api/now/table/sn_customerservice_case/c1', body => { caseNote = body; return true; }).reply(200, { result: { sys_id: 'c1' } });
+
+        await servicenow.updateCallLog({ user, existingCallLog, authHeader: 'Bearer t', duration: 20, result: 'Call connected' });
+
+        expect(caseNote.work_notes).toContain('RingCentral call details updated');
+        expect(caseNote.work_notes).toContain('Interaction: IMS0001');
+        expect(caseNote.work_notes).toContain('Duration: 20 seconds');
+        expect(caseNote.work_notes).toContain('Result: Call connected');
+        expect(caseNote.work_notes).not.toContain('Recording:');
+    });
+
+    test('reads the call-log note, not a case-link note kept on the interaction', async () => {
+        const { servicenow } = mockConnector();
+        nock(SN).get('/api/now/table/interaction/int-1').reply(200, { result: { sys_id: 'int-1', number: 'IMS0001', short_description: 'Call' } });
+        let interactionPatch = null;
+        nock(SN).patch('/api/now/table/interaction/int-1', body => { interactionPatch = body; return true; }).reply(200, { result: { sys_id: 'int-1' } });
+        nock(SN).get('/api/now/table/sys_journal_field').query(true).reply(200, { result: [
+            { value: '- Contact Number: +16232011860\n- Result: Call connected\n', sys_created_on: '2026-11-12 10:00:00' },
+            { value: 'RingCentral call linked to case CS0001006\nInteraction: IMS0001', sys_created_on: '2026-11-12 10:00:05' }
+        ] });
+        nock(SN).get('/api/now/table/interaction_related_record').query(true).reply(200, { result: [] });
+
+        await servicenow.updateCallLog({ user, existingCallLog, authHeader: 'Bearer t', duration: 30, result: 'Call connected' });
+
+        expect(interactionPatch.work_notes).toContain('- Contact Number: +16232011860');
+        expect(interactionPatch.work_notes).not.toContain('RingCentral call linked to case');
     });
 });
 

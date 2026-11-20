@@ -14,7 +14,7 @@ const moment = require('moment');
 
 const CASE_TABLE = 'sn_customerservice_case';
 const DEFAULT_RECENT_CLOSED_DAYS = 3;
-const CASE_FIELDS = 'sys_id,number,short_description,active,assigned_to,contact,sys_updated_on,closed_at,resolved_at';
+const CASE_FIELDS = 'sys_id,number,short_description,active,assigned_to,contact,sys_updated_on,sys_mod_count,closed_at,resolved_at';
 
 const REASON_TEXT = {
     only_open_case: "This is the contact's only open case.",
@@ -105,7 +105,17 @@ async function findUserName({ client, hostname, authHeader, userId }) {
     }
 }
 
-function buildCaseWorkNote({ callLog, agentName, interactionNumber, reason, closedWithinDays, includeRecording = true }) {
+// Recording line for the case note. A link from RingCentral is shown as is (a "(pending...)"
+// placeholder is replaced later by addCallUpdateToLinkedCases). When RingCentral sent no link but
+// the recording file was attached to the interaction, point to that attachment.
+function recordingLine({ callLog, interactionNumber, recordingAttached }) {
+    const link = callLog?.recording?.link;
+    if (link) return `Recording: ${link}`;
+    if (recordingAttached) return `Recording: attached to interaction ${interactionNumber || ''}`.trim();
+    return '';
+}
+
+function buildCaseWorkNote({ callLog, agentName, interactionNumber, reason, closedWithinDays, includeRecording = true, recordingAttached = false }) {
     const lines = [`RingCentral call linked to this case`];
     if (interactionNumber) lines.push(`Interaction: ${interactionNumber}`);
     if (callLog?.direction) lines.push(`Direction: ${callLog.direction}`);
@@ -113,7 +123,10 @@ function buildCaseWorkNote({ callLog, agentName, interactionNumber, reason, clos
     if (callLog?.duration !== undefined && callLog?.duration !== null) lines.push(`Duration: ${callLog.duration} seconds`);
     if (callLog?.result) lines.push(`Result: ${callLog.result}`);
     if (agentName) lines.push(`Agent: ${agentName}`);
-    if (includeRecording && callLog?.recording?.link) lines.push(`Recording: ${callLog.recording.link}`);
+    if (includeRecording) {
+        const line = recordingLine({ callLog, interactionNumber, recordingAttached });
+        if (line) lines.push(line);
+    }
     const reasonText = reason === 'recently_closed'
         ? `The contact had no open case; this case was closed or resolved in the last ${closedWithinDays} day(s).`
         : REASON_TEXT[reason];
@@ -121,11 +134,31 @@ function buildCaseWorkNote({ callLog, agentName, interactionNumber, reason, clos
     return lines.join('\n');
 }
 
+// True for the notes this module writes, so the call-log journal readers can skip them.
+function isCaseLinkNote(value) {
+    return typeof value === 'string' && /^RingCentral call (linked to|recording now available|details updated)/.test(value.trim());
+}
+
+// ServiceNow answers 200 but silently drops the write when the record is read-only for the user
+// (closed cases are, by default). A saved work note always bumps sys_mod_count, so compare it with
+// the value read before the write. If it can't be told, assume the note was saved.
+function noteWasSaved(before, after) {
+    if (!after) return true;
+    const hasCount = v => v !== undefined && v !== null && v !== '';
+    if (hasCount(before?.sys_mod_count) && hasCount(after.sys_mod_count)) {
+        return Number(after.sys_mod_count) > Number(before.sys_mod_count);
+    }
+    if (before?.sys_updated_on && after.sys_updated_on) {
+        return after.sys_updated_on !== before.sys_updated_on;
+    }
+    return true;
+}
+
 // Finds the right case, links the interaction to it and adds a work note on the case.
 // agentId: the ServiceNow user who handled the call, or null when unknown (then the
 // "assigned to the agent" rule is skipped). includeRecording follows the user's
 // "add recording" setting. Returns { caseSysId, caseNumber, reason } or null. Never throws.
-async function linkCallToCase({ enabled, client, hostname, authHeader, interactionSysId, interactionNumber, contactId, agentId, agentName, callLog, includeRecording = true }) {
+async function linkCallToCase({ enabled, client, hostname, authHeader, interactionSysId, interactionNumber, contactId, agentId, agentName, callLog, includeRecording = true, recordingAttached = false }) {
     if (enabled !== true || !interactionSysId || !contactId) return null;
     const closedWithinDays = recentClosedDays();
     let selected = null;
@@ -157,27 +190,52 @@ async function linkCallToCase({ enabled, client, hostname, authHeader, interacti
     // interaction is assigned to.
     const resolvedAgentName = agentName || await findUserName({ client, hostname, authHeader, userId: agentId });
 
+    const workNote = buildCaseWorkNote({ callLog, agentName: resolvedAgentName, interactionNumber, reason, closedWithinDays, includeRecording, recordingAttached });
+    let caseNoteSaved = false;
     try {
-        await client.patch(
+        const response = await client.patch(
             `https://${hostname}/api/now/table/${CASE_TABLE}/${caseRecord.sys_id}`,
-            { work_notes: buildCaseWorkNote({ callLog, agentName: resolvedAgentName, interactionNumber, reason, closedWithinDays, includeRecording }) },
+            { work_notes: workNote },
             { headers: { Authorization: authHeader }, _operation: 'linkCallToCase' }
         );
+        caseNoteSaved = noteWasSaved(caseRecord, response?.data?.result);
+        if (!caseNoteSaved) {
+            console.warn('[ServiceNow][caseLink] linked, but ServiceNow did not save the case work note (case is read-only, e.g. closed):', caseRecord.number);
+        }
     }
     catch (error) {
         // The link exists; only the note is missing.
         console.warn('[ServiceNow][caseLink] linked, but could not add the case work note:', caseRecord.number, error?.response?.status || error.message);
     }
 
+    // The case can't take the note (usually a closed case): keep the call details and the reason on
+    // the interaction instead, so the link is still explained.
+    if (!caseNoteSaved) {
+        const interactionNote = workNote.replace('RingCentral call linked to this case', `RingCentral call linked to case ${caseRecord.number}`)
+            + `\nThis note is kept here because ServiceNow does not allow notes on ${caseRecord.number} (closed case).`;
+        try {
+            await client.patch(
+                `https://${hostname}/api/now/table/interaction/${interactionSysId}`,
+                { work_notes: interactionNote },
+                { headers: { Authorization: authHeader }, _operation: 'linkCallToCase' }
+            );
+        }
+        catch (error) {
+            console.warn('[ServiceNow][caseLink] could not add the case link note to the interaction:', interactionSysId, error?.response?.status || error.message);
+        }
+    }
+
     console.log('[ServiceNow][caseLink] call linked to case', { interactionSysId, caseNumber: caseRecord.number, reason });
     return { caseSysId: caseRecord.sys_id, caseNumber: caseRecord.number, reason };
 }
 
-// A recording often arrives after the call was logged (auto-log adds it on a later update).
-// Post it on the case(s) this interaction is linked to, so the case history has it too.
-// Returns the case sys_ids that got the note. Never throws.
-async function addRecordingToLinkedCases({ enabled, client, hostname, authHeader, interactionSysId, interactionNumber, recordingLink }) {
-    if (enabled !== true || !interactionSysId || !recordingLink) return [];
+// Auto-log creates the call log while the call is still going (short duration, early result), and
+// the recording often arrives later. When a call-log update brings new final details or a
+// recording, post them on the case(s) this interaction is linked to, so the case history matches
+// the interaction. Pass only what changed. Returns the case sys_ids that got the note. Never throws.
+async function addCallUpdateToLinkedCases({ enabled, client, hostname, authHeader, interactionSysId, interactionNumber, recordingLink, duration, result }) {
+    const hasDuration = duration !== undefined && duration !== null && duration !== '';
+    if (enabled !== true || !interactionSysId || !(recordingLink || hasDuration || result)) return [];
     let caseIds = [];
     try {
         const query = `interaction=${interactionSysId}^document_table=${CASE_TABLE}`;
@@ -198,9 +256,11 @@ async function addRecordingToLinkedCases({ enabled, client, hostname, authHeader
 
     const updated = [];
     const note = [
-        'RingCentral call recording now available',
+        (hasDuration || result) ? 'RingCentral call details updated' : 'RingCentral call recording now available',
         interactionNumber ? `Interaction: ${interactionNumber}` : '',
-        `Recording: ${recordingLink}`
+        hasDuration ? `Duration: ${duration} seconds` : '',
+        result ? `Result: ${result}` : '',
+        recordingLink ? `Recording: ${recordingLink}` : ''
     ].filter(Boolean).join('\n');
     for (const caseId of caseIds) {
         try {
@@ -218,11 +278,18 @@ async function addRecordingToLinkedCases({ enabled, client, hostname, authHeader
     return updated;
 }
 
+// For callers that only have a recording.
+function addRecordingToLinkedCases(args) {
+    return addCallUpdateToLinkedCases({ ...args, duration: undefined, result: undefined });
+}
+
 module.exports = {
     CASE_TABLE,
     selectCaseForCall,
     buildCaseWorkNote,
+    isCaseLinkNote,
     linkCallToCase,
+    addCallUpdateToLinkedCases,
     addRecordingToLinkedCases
 };
 
