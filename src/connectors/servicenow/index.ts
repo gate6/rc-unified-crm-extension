@@ -1056,12 +1056,13 @@ async function createCallLog({ user, contactInfo, authHeader, callLog, note, add
         }
     );
 
+    let recordingAttached = false;
     if (callLog?.recording?.downloadUrl) {
         const timestamp = moment().format("DD-MM-YYYY_HH_MM_SS");
         const fileName = `downloaded_audio_${timestamp}`;
         const s3Key = `${fileName}.mp3`;
         const s3Url = await downloadAudioFile(callLog?.recording?.downloadUrl, process.env.S3_BUCKET, s3Key);
-        await uploadToServiceNow(s3Url, hostname, authHeader, addLogRes?.data?.result?.sys_id, fileName);
+        recordingAttached = (await uploadToServiceNow(s3Url, hostname, authHeader, addLogRes?.data?.result?.sys_id, fileName)) === true;
     }
 
     //----------------------------------------------------------------------------
@@ -1090,7 +1091,8 @@ async function createCallLog({ user, contactInfo, authHeader, callLog, note, add
         agentId: handlingAgentKnown ? postBody.assigned_to : null,
         agentName: effectiveRcUserName,
         callLog,
-        includeRecording: user.userSettings?.addCallLogRecording?.value ?? true
+        includeRecording: user.userSettings?.addCallLogRecording?.value ?? true,
+        recordingAttached
     });
 
     apiLog.logSuccess('ServiceNow', 'createCallLog', { logId: addLogRes.data.result.sys_id, contactId: contactInfo?.id, caseNumber: linkedCase?.caseNumber, apiEndpoint: `https://${hostname}/api/now/table/interaction` });
@@ -1321,8 +1323,7 @@ async function getCallLog({ user, callLogId, authHeader }) {
             headers: { Authorization: authHeader }, _operation: 'getCallLog'
         });
 
-    const latestNote = journalRes.data.result
-        .sort((a, b) => new Date(b.sys_created_on) - new Date(a.sys_created_on))[0]?.value || '';
+    const latestNote = latestCallLogNote(journalRes.data.result);
     const agentNoteMatch = latestNote.match(/- Agent note:\s*([\s\S]*?)(?=\n- |$)/i);
     const agentNote = agentNoteMatch ? agentNoteMatch[1].trim() : '';
 
@@ -1370,8 +1371,7 @@ async function updateCallLog({ user, existingCallLog, authHeader, recordingLink,
         `https://${hostname}/api/now/table/sys_journal_field?sysparm_query=element_id=${existingLogId}^element=work_notes&sysparm_fields=value,sys_created_on`,
         { headers: { Authorization: authHeader }, _operation: 'updateCallLog' }
     );
-    const originalNote = journalRes.data.result
-        .sort((a, b) => new Date(b.sys_created_on) - new Date(a.sys_created_on))[0]?.value || '';
+    const originalNote = latestCallLogNote(journalRes.data.result);
     const originalSubject = getLogRes?.data?.result?.short_description || '';
     let patchBody = {};
 
@@ -1415,20 +1415,31 @@ async function updateCallLog({ user, existingCallLog, authHeader, recordingLink,
         }
     );
 
-    // A recording added after logging (usual with auto-log) also goes on the linked case.
-    // Only the first time: later updates resend the same link, which is then already in the note.
+    // Auto-log creates the call log while the call is still going; the final duration/result and
+    // the recording come in later updates. Post what changed on the linked case too, so the case
+    // history matches the interaction. Only when it changed: repeated updates send the same values.
     const decodedRecordingLink = recordingLink ? decodeURIComponent(recordingLink) : '';
-    if (decodedRecordingLink && (user.userSettings?.addCallLogRecording?.value ?? true) && !originalNote.includes(decodedRecordingLink)) {
+    // The create note keeps the link as RingCentral sent it (media=https%3A%2F%2F...), the update
+    // gets it decoded, so check both forms before calling it new.
+    const recordingAlreadyLogged = !!decodedRecordingLink && (originalNote.includes(decodedRecordingLink) || originalNote.includes(recordingLink));
+    const newRecordingLink = decodedRecordingLink && (user.userSettings?.addCallLogRecording?.value ?? true) && !recordingAlreadyLogged
+        ? decodedRecordingLink : '';
+    const lineOf = (body, label) => body.match(new RegExp(`- ${label}: (.+?)\\n`))?.[1]?.trim() || '';
+    const durationChanged = !!originalNote && lineOf(logBody, 'Duration') !== lineOf(originalNote, 'Duration');
+    const resultChanged = !!originalNote && lineOf(logBody, 'Result') !== lineOf(originalNote, 'Result');
+    if (newRecordingLink || durationChanged || resultChanged) {
         // A failed company lookup must not fail the update; it just means no case note.
-        const recordingCompany = await findCompany({ rcAccountId: user.rcAccountId, hostname }).catch(() => null);
-        await caseLink.addRecordingToLinkedCases({
-            enabled: await isCaseLinkingEnabledForCompany({ sequelize, companyId: recordingCompany?.id }),
+        const updateCompany = await findCompany({ rcAccountId: user.rcAccountId, hostname }).catch(() => null);
+        await caseLink.addCallUpdateToLinkedCases({
+            enabled: await isCaseLinkingEnabledForCompany({ sequelize, companyId: updateCompany?.id }),
             client: serviceNowApiClient,
             hostname,
             authHeader,
             interactionSysId: existingLogId,
             interactionNumber: getLogRes?.data?.result?.number,
-            recordingLink: decodedRecordingLink
+            recordingLink: newRecordingLink,
+            duration: (durationChanged || resultChanged) ? duration : undefined,
+            result: (durationChanged || resultChanged) ? result : undefined
         });
     }
 
@@ -1848,10 +1859,20 @@ async function uploadToServiceNow(s3Url, hostname, accessToken, sys_id, fileName
 
         await s3Helper.deleteObject(s3Key, "audio");
         console.log("File deleted from S3:", s3Key);
+        return true;
 
     } catch (error) {
         console.log("Error uploading file:", error.response ? error.response.data : error.message);
+        return false;
     }
+}
+
+// Latest call-log note on an interaction. Skips the case-link notes caseLink.ts may add there, so
+// the call-log body is never rebuilt from one of them.
+function latestCallLogNote(journalEntries) {
+    return (journalEntries || [])
+        .filter(entry => !caseLink.isCaseLinkNote(entry?.value))
+        .sort((a, b) => new Date(b.sys_created_on) - new Date(a.sys_created_on))[0]?.value || '';
 }
 
 exports.getAuthType = getAuthType;
