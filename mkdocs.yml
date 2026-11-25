@@ -14,6 +14,7 @@ not_in_nav: |
   users/calldown-lists.md
   operations/index.md
   operations/dependency-security-todo.md
+  operations/security-remediation-verification.md
 
 theme:
   name: material
@@ -176,7 +177,7 @@ nav:
     - 'Click-to-dial': users/making-calls.md
     - 'Metrics and reports': users/user-report.md
     - 'Presence and status': users/presence.md
-    - 'RingCX support (experimental)': users/ringcx.md
+    - 'RingCX support': users/ringcx.md
     - 'Screen-pop': users/screen-pop.md
     - 'Sending &amp; receiving SMS': users/sms.md
     - 'Voicemail drop': users/voicemail-drop.md
@@ -230,6 +231,8 @@ nav:
       - 'Associating calls with CRM records': developers/associating-records.md
       - 'Logging SMS': developers/logging-sms.md
       - 'Server-side logging': developers/server-side-logging.md
+      - 'Mixpanel raw IDs': developers/mixpanel-raw-ids.md
+      - 'Plugin analytics': developers/plugin-analytics.md
       - 'Viewing contacts and activities': developers/view-details.md
       - 'Returning errors': developers/errors.md
     - 'Interfaces':

@@ -8,6 +8,7 @@ const { parsePhoneNumber } = /** @type {any} */ (require('awesome-phonenumber'))
 const jwt = /** @type {any} */ (require('@app-connect/core/lib/jwt'));
 const { UserModel } = /** @type {any} */ (require('@app-connect/core/models/userModel'));
 const { AdminConfigModel } = /** @type {any} */ (require('@app-connect/core/models/adminConfigModel'));
+const { findMappedCrmUserIdBySubmission } = /** @type {any} */ (require('@app-connect/core/lib/userMapping'));
 const { LOG_DETAILS_FORMAT_TYPE } = /** @type {any} */ (require('@app-connect/core/lib/constants'));
 const logger = /** @type {any} */ (require('@app-connect/core/lib/logger'));
 const { handleDatabaseError } = /** @type {any} */ (require('@app-connect/core/lib/errorHandler'));
@@ -38,13 +39,22 @@ async function resolveActivityType({ user, authHeader, hashedAccountId, settingI
     }
     let activityTypes = await getAccountData({ platform: 'pipedrive', user, authHeader, dataKey: 'activityTypes' });
     if (configuredKeyString) {
-        if (activityTypes.some(t => t.const === configuredKeyString)) {
-            return configuredKeyString;
+        // Exact key_string match first; then tolerate casing/whitespace (e.g. 'Task' vs 'task').
+        // Always return the real key_string from Pipedrive, not the stored value.
+        const findConfigured = (types) => {
+            const wanted = String(configuredKeyString).trim().toLowerCase();
+            return types.find(t => t.const === configuredKeyString)
+                ?? types.find(t => String(t.const).toLowerCase() === wanted);
+        };
+        let configured = findConfigured(activityTypes);
+        if (configured) {
+            return configured.const;
         }
         // configured type no longer exists in cache; it may have been created/renamed recently
         activityTypes = await getAccountData({ platform: 'pipedrive', user, authHeader, dataKey: 'activityTypes', forceRefresh: true });
-        if (activityTypes.some(t => t.const === configuredKeyString)) {
-            return configuredKeyString;
+        configured = findConfigured(activityTypes);
+        if (configured) {
+            return configured.const;
         }
     }
     let matched = activityTypes.find(t => t.title.toLowerCase().includes(keyword));
@@ -424,7 +434,7 @@ async function createCallLog({ user, contactInfo, authHeader, callLog, additiona
 
         if (!assigneeId) {
             const adminConfig = await AdminConfigModel.findByPk(hashedAccountId);
-            assigneeId = adminConfig.userMappings?.find(mapping => typeof (mapping.rcExtensionId) === 'string' ? mapping.rcExtensionId == additionalSubmission.adminAssignedUserRcId : mapping.rcExtensionId.includes(additionalSubmission.adminAssignedUserRcId))?.crmUserId;
+            assigneeId = findMappedCrmUserIdBySubmission(adminConfig?.userMappings, additionalSubmission);
         }
     }
 
@@ -494,7 +504,7 @@ async function updateCallLog({ user, existingCallLog, authHeader, subject, durat
     let assigneeId = null;
     if (additionalSubmission?.isAssignedToUser) {
         const adminConfig = await AdminConfigModel.findByPk(hashedAccountId);
-        assigneeId = adminConfig.userMappings?.find(mapping => typeof (mapping.rcExtensionId) === 'string' ? mapping.rcExtensionId == additionalSubmission.adminAssignedUserRcId : mapping.rcExtensionId.includes(additionalSubmission.adminAssignedUserRcId))?.crmUserId;
+        assigneeId = findMappedCrmUserIdBySubmission(adminConfig?.userMappings, additionalSubmission);
     }
 
     let patchBody: any = {};

@@ -12,9 +12,41 @@ tags: [security, dependencies, dependabot]
 
 ## Purpose
 
-This document tracks the dependency advisories deliberately left open after applying compatible patch and minor updates to the three tracked npm lockfiles. The remaining 12 advisories occur in the root and template lockfiles; the MCP UI lockfile has no remaining OSV findings.
+This document tracks dependency migrations and the evidence required to verify them. The root workspace lock and the standalone MCP UI lock are versioned; the repository template's development lock is not. Reassess remaining advisories against the committed root lock and the production-artifact graph, and do not reuse advisory counts from earlier lock snapshots as current results.
 
 These items require parent-package or workflow migrations. They MUST NOT be closed with untested major-version overrides because the affected packages participate in deployment, archive extraction, native module installation, and developer tunneling.
+
+## Checkmarx follow-up
+
+The root workspace lock is committed so CI can install with `npm ci` and so scanners see the exact resolved graph; the repository template's development lock MUST remain local, following `AGENTS.md`. The root `.gitignore` excludes only the template lock; it MUST NOT exclude the root lock or the standalone UI lock, or force generated applications to ignore their own locks. Verification: `git check-ignore --no-index` for all three paths and `tests/cliTemplateSecurity.unit.test.ts` for generated-project behavior.
+
+When regenerating the root lock against the internal Nexus mirror, the mirror may lag the public registry for some `@aws-sdk/*` packages, so a plain `npm install` can fail with `ETARGET`. In that case resolve with `npm install --package-lock-only --ignore-scripts --before=<timestamp>`, choosing a timestamp at which every required package exists in the mirror, in a clean directory containing only the manifests (a populated `node_modules` produces a lock without `integrity` values). Keep `omit-lockfile-registry-resolved=true`, confirm the lock contains no mirror host names and has `integrity` entries, and confirm `npm ci --dry-run` succeeds against the mirror. Re-resolve with a newer timestamp once the mirror catches up.
+
+SCA inputs MUST retain the lock from the verified installation: the committed root lock, plus the production-artifact lock generated during the build. Keep the source revision, Node/npm versions, registry identity, resolved dependency output, and production-artifact lock or SBOM together. A source-only archive without these generated records does not establish the deployed graph. Install before building; existing root builders copy the generated local lock into their artifact, and the production install updates that artifact's graph. The template builder copies an application lock when present and also supports a repository workspace without its own nested lock. Verification: `tests/serverlessInstallFailure.unit.test.ts`, a fresh root install, and dependency inspection in the built artifact.
+
+Object API responses MUST retain their JSON data and MIME type, including debug envelopes; do not HTML-escape CRM fields to silence a reflected-XSS query. Verification: `packages/core/test/routes/jsonResponseSecurity.test.ts` and `tests/pluginRoutes.int.test.ts`.
+
+The unused bundled Google Drive recording-upload example has been removed, including its OAuth routes, upload dispatch, credential model, and file model. Existing database tables are not automatically dropped. Verification: `tests/pluginRoutes.int.test.ts` checks that the former OAuth routes are unavailable and the removed plugin is rejected; `tests/e2e/pluginServices.test.ts` verifies the remaining all-cap example. Checkmarx closure still requires a scan of a revision containing the removal.
+
+Local report storage MUST require explicit opt-in and externally configured MinIO credentials. Missing optional storage MUST NOT prevent unrelated server startup or leave an upload-URL request unanswered. Deployment configuration and verification are documented in [the deployment guide](../developers/deploy.md#environment-variables).
+
+The root, connector template, plugin template, and CLI MUST carry compatible security minimums at their own installation boundaries. Root workspace overrides do not propagate into applications generated from a standalone template. The CLI therefore does not copy the repository's template development `package-lock.json`; the generated application creates its own lock during installation. Verification: `tests/cliTemplateSecurity.unit.test.ts` exercises both archive-based generation paths and preserves manifest dependencies/overrides.
+
+Runtime UUID and Debug upgrades MUST remain scoped to their inspected consumers. Verification: `tests/dependencySecurity.unit.test.ts` covers UUID buffer bounds, Sequelize defaults/transactions, Google multipart boundaries and HTTP middleware behavior. Transformer cache keys use SHA-256; diagnostic request IDs use cryptographic entropy without changing their prefix envelope. Verification: `tests/transformerCache.unit.test.ts` and `packages/core/test/lib/debugTracer.test.ts`.
+
+Standalone registry verification of the connector template still depends on the configured mirror making its requested Core version available. A local pack of the current workspace can validate source compatibility, but MUST NOT be represented as evidence that a registry release exists. Publishing and registry synchronization remain separate release checks.
+
+Widget security changes MUST reach the compiled/published Core artifact, not only the source checkout. Verification: `tests/compiledWidgetAsset.unit.test.ts` binds both compiled widget copies to the tracked UI build; inspect the corresponding `dist/mcp/ui/dist/index.html` entry in the local npm pack before release.
+
+Compatible dependency fixes are carried in the owning manifests and qualified overrides; unused protocol SDK dependencies MUST NOT remain in the runtime graph. The MCP handler uses the repository's own protocol implementation. A successful install alone does not close an advisory: inspect the resolved deployment graph and rerun the affected test, build, and security checks.
+
+Appointment contracts MUST preserve existing minute-, second-, and fractional-second timestamps with explicit UTC offsets across validator updates. Verification: `packages/core/test/appointmentDateTimeContract.test.ts` checks create, both patch representations, response records, and rejection of invalid dates or missing offsets. Generated OpenAPI schemas MUST match the validators (`npm run generate:openapi` and `npm run lint:openapi`).
+
+The Google Sheets picker MUST treat OAuth tokens and configuration as data in both the HTML script and callback URL contexts. Tokens containing quotes, script terminators, replacement-string syntax, or query delimiters MUST retain their exact value without creating executable markup or extra query parameters. Verification: `tests/connectors/googleSheetsExtra.int.test.ts`, including its actual-template script and callback regression cases.
+
+The migration items below remain open until their own acceptance criteria pass. Plugin catalog and invocation traffic follows the [environment-dependent network policy](../developers/plugins/getting-started.md#plugin-server-network-policy), including stored snapshots, DNS resolution and redirects. With Core's `NODE_ENV=production`, endpoints require public HTTPS addresses; all other values, including an unset variable, permit local HTTP and private-network destinations for development. Production deployments MUST explicitly set `NODE_ENV=production`; catalog visibility does not grant an exception in that environment. Verification: `packages/core/test/lib/pluginHttp.test.ts`, `packages/core/test/handlers/plugin.test.ts`, `packages/core/test/handlers/log.test.ts`, and `packages/template/serverless-deploy/sample.env.yml`. Scanner disposition still requires the current finding path and test evidence; a policy helper's presence alone does not close an alert.
+
+Reviewer focus: preserve picker token round-tripping, inspect dependency API/Node-engine compatibility, and confirm that no major-version override replaces a required migration. Rollback MUST restore compatible manifests and the validated artifact/lock snapshot together; it MUST NOT remove the picker serialization regression coverage.
 
 ## Required security outcome
 
@@ -97,14 +129,14 @@ Until the migrations are complete:
 
 ## Verification
 
-The current dependency graph was validated with `npm ls --package-lock-only --all` in the root, template, and MCP UI directories. An OSV `querybatch` scan of every npm package/version pair in those lockfiles found 12 unique advisories in the root and template locks and zero in the MCP UI lock.
+Install the root workspace with `npm ci` and inspect the committed lock and `npm ls --all --json` output. Build the production artifact and inspect its post-install lock and production dependency output separately. The standalone UI uses its committed lock with `npm ci`. Historical advisory counts from earlier root/template snapshots MUST NOT be reported as current installation or deployment results.
 
 For each future migration:
 
-1. Run `npm ci` with the repository's supported Node version on the CI platform matrix.
+1. Run `npm ci` in a clean root workspace with the supported Node version and registry; run `npm ci` in the standalone UI. Generated applications resolve and retain their own root locks.
 2. Run `npm run typecheck`, `npm run typecheck:core`, `npm test`, `npm run test-coverage`, `npm run test:e2e`, `npm run lint:openapi`, and `npm run typecheck:contracts`.
 3. Run the MCP UI build and tests.
-4. Repeat the OSV batch scan across all three lockfiles and read back the private Dependabot alert page.
+4. Scan the committed root and UI locks and the generated artifact lock, and read back the current Checkmarx and private Dependabot reports. Keep the scan inputs as build evidence.
 
 Verification: Missing — authenticated readback of the private Dependabot alert page is still required after these migrations.
 

@@ -50,6 +50,7 @@ In App Connect 2.0, the Developer Console is the primary place to manage manifes
 | `serverSideLogging` | Optional server-side logging config. |
 | `contactTypes` | Optional list of CRM entity types users can create/select. |
 | `contactPageUrl` | Template for opening a contact page. Supports built-in URL tokens and custom setting tokens. See [URL template tokens](#url-template-tokens). |
+| `disableCallPop` | Optional Boolean in App Connect 2.1 beta. Set to `true` to hide screen-pop settings and the related contact and call log buttons in the extension. |
 | `enableFallbackContactPageUrl` | Enables the fallback contact page URL for call-pop when no existing contact is matched. Defaults to `false`. |
 | `fallbackContactPageUrl` | Optional fixed URL opened by call-pop when fallback is enabled and no existing contact is matched. Supports built-in URL tokens and custom setting tokens. |
 | `logPageUrl` | Template for opening a log/activity page. Supports built-in URL tokens and custom setting tokens. See [URL template tokens](#url-template-tokens). |
@@ -235,6 +236,8 @@ OAuth platforms usually include client-visible authorization fields:
 Keep client secrets out of the manifest. Return them from [`getOauthInfo`](interfaces/getOauthInfo.md), environment variables, managed OAuth, or proxy configuration.
 
 For tenant-specific environments, `auth.oauth.authUrl` supports the `{hostname}` placeholder. For example, `https://{hostname}/oauth` resolves using the hostname that the tenant entered during setup.
+
+The Admin Console opens OAuth authorization URLs using the HTTP or HTTPS protocol. Use HTTPS for production connectors.
 
 ## Server-Side Logging
 

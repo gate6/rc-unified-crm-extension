@@ -105,6 +105,7 @@ jest.mock('../../lib/s3ErrorLogReport', () => ({
   getUploadUrl: jest.fn(),
 }));
 jest.mock('../../lib/authSession', () => ({
+  claimAuthSession: jest.fn(),
   updateAuthSession: jest.fn(),
 }));
 jest.mock('../../mcp/mcpHandler', () => ({
@@ -134,7 +135,7 @@ const connectorRegistry = require('../../connector/registry');
 const analytics = require('../../lib/analytics');
 const jwt = require('../../lib/jwt');
 const s3ErrorLogReport = require('../../lib/s3ErrorLogReport');
-const { updateAuthSession } = require('../../lib/authSession');
+const { claimAuthSession, updateAuthSession } = require('../../lib/authSession');
 const mcpHandler = require('../../mcp/mcpHandler');
 const { UserModel } = require('../../models/userModel');
 const {
@@ -327,6 +328,7 @@ describe('Core router broad route coverage', () => {
       userInfo: { id: 'user-1', name: 'CRM User' },
       returnMessage: { messageType: 'success', message: 'Connected' },
     });
+    claimAuthSession.mockResolvedValue({ rcExtensionId: 'ext-1', rcAccountId: 'rc-account-1' });
     authCore.onApiKeyLogin.mockResolvedValue({
       userInfo: { id: 'user-1', name: 'CRM User' },
       returnMessage: { messageType: 'success', message: 'Connected' },
@@ -704,6 +706,7 @@ describe('Core router broad route coverage', () => {
       .query({
         callbackUri: `https://redirect.example.com/callback?state=${callbackState}`,
         code: 'oauth-code',
+        rcAccountId: 'legacy-account',
       });
     expect(callbackResponse.body).toEqual({
       successful: true,
@@ -715,6 +718,10 @@ describe('Core router broad route coverage', () => {
       eventName: 'OAuth Callback',
       success: true,
     }));
+    expect(authCore.onOAuthCallback).toHaveBeenLastCalledWith(expect.objectContaining({
+      verifiedRcAccountId: undefined,
+      query: expect.objectContaining({ rcAccountId: undefined }),
+    }));
 
     const mcpState = encodeURIComponent('platform=testCRM&hostname=crm.example.com&sessionId=session-1');
     await expect(request(app).get('/oauth-callback').query({
@@ -722,6 +729,10 @@ describe('Core router broad route coverage', () => {
       code: 'oauth-code',
     })).resolves.toMatchObject({ status: 200, text: 'Authentication successful. Please go back to AI Agent and confirm it.' });
     expect(updateAuthSession).toHaveBeenCalledWith('session-1', expect.objectContaining({ status: 'completed' }));
+    expect(authCore.onOAuthCallback).toHaveBeenLastCalledWith(expect.objectContaining({
+      verifiedRcAccountId: 'rc-account-1',
+      isFromMCP: true,
+    }));
 
     authCore.onOAuthCallback.mockResolvedValueOnce({
       userInfo: null,
@@ -1092,7 +1103,7 @@ describe('Core router broad route coverage', () => {
     await expectDebugResponse(request(app).post('/messageLog').query(authQuery()).send({ messages: [] }));
     await expectDebugResponse(request(app).post('/messageLog/match').query(authQuery()).send({ conversationId: 'conv-1', messageIds: ['msg-1'] }));
     await expectDebugResponse(request(app).get('/custom/contact/search').query({ ...authQuery(), name: 'Alice' }));
-    await expectDebugResponse(request(app).get('/ringcentral/admin/report').query(authQuery()));
+    await expectDebugResponse(request(app).get('/ringcentral/admin/report').set('X-RC-Access-Token', 'rc-token').query(authQuery()));
     await expectDebugResponse(request(app).get('/ringcentral/admin/userReport').query({ ...authQuery(), rcExtensionId: 'ext-1' }));
     await expectDebugResponse(request(app).get('/debug/report/url').query(authQuery()));
   });
@@ -1106,6 +1117,10 @@ describe('Core router broad route coverage', () => {
       .set('X-RC-Access-Token', 'Bearer rc-header-token')
       .set('X-Forwarded-For', '10.0.0.4,203.0.113.10')
       .set('User-Agent', 'Route Test Agent')
+      .set('rc-extension-id', 'legacy-extension')
+      .set('rc-account-id', 'legacy-account')
+      .set('rc-analytics-extension-id', '101')
+      .set('rc-analytics-account-id', '900')
       .set('developer-author-name', 'Route Tester')
       .send({ contactId: 'contact-1' });
 
@@ -1120,12 +1135,16 @@ describe('Core router broad route coverage', () => {
       ip: '203.0.113.10',
       userAgent: 'Route Test Agent',
       author: 'Route Tester',
+      accountId: 'legacy-account',
+      extensionId: 'legacy-extension',
+      rcAccountIdRaw: '900',
+      rcExtensionIdRaw: '101',
       success: true
     }));
   });
 
   test('serves RingCentral report, callback, debug, and plugin routes', async () => {
-    expect((await request(app).get('/ringcentral/admin/report').query({ ...authQuery(), timezone: 'UTC' })).body).toEqual({ rows: [{ id: 'admin-row' }] });
+    expect((await request(app).get('/ringcentral/admin/report').set('X-RC-Access-Token', 'rc-token').query({ ...authQuery(), timezone: 'UTC' })).body).toEqual({ rows: [{ id: 'admin-row' }] });
     expect((await request(app).get('/ringcentral/admin/userReport').query({ ...authQuery(), rcExtensionId: 'ext-1' })).body).toEqual({ rows: [{ id: 'user-row' }] });
     await expect(request(app).get('/ringcentral/oauth/callback').query({ ...authQuery(), code: 'rc-code' })).resolves.toMatchObject({ status: 200 });
     const debugReportResponse = await request(app).get('/debug/report/url').query(authQuery());
@@ -1135,6 +1154,24 @@ describe('Core router broad route coverage', () => {
     await expect(request(app).post('/plugin/register').query({ rcAccessToken: 'rc-token' }).send({ pluginId: 'p1', rcAccountId: 'rc-account-1' })).resolves.toMatchObject({ status: 200 });
     await expect(request(app).delete('/plugin/unregister').query({ rcAccessToken: 'rc-token', pluginId: 'p1', rcAccountId: 'rc-account-1' })).resolves.toMatchObject({ status: 200 });
     expect((await request(app).get('/plugin/licenseStatus').query({ ...authQuery(), rcAccountId: 'rc-account-1', pluginId: 'p1' })).body).toEqual({ licenseStatus: true });
+  });
+
+  test('denies account reports without a RingCentral token even with a valid App Connect JWT', async () => {
+    await expect(request(app).get('/ringcentral/admin/report').query(authQuery()))
+      .resolves.toMatchObject({ status: 401 });
+    expect(adminCore.validateAdminRole).not.toHaveBeenCalled();
+    expect(adminCore.getAdminReport).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['regular account member', false, 'rc-account-1'],
+    ['administrator of a different account', true, 'other-account'],
+  ])('denies account reports to a %s before loading the report', async (_label, isValidated, rcAccountId) => {
+    adminCore.validateAdminRole.mockResolvedValueOnce({ isValidated, rcAccountId });
+    await expect(request(app).get('/ringcentral/admin/report').set('X-RC-Access-Token', 'rc-token').query(authQuery()))
+      .resolves.toMatchObject({ status: 403 });
+    expect(adminCore.validateAdminRole).toHaveBeenCalledWith({ rcAccessToken: 'rc-token' });
+    expect(adminCore.getAdminReport).not.toHaveBeenCalled();
   });
 
   test('rejects protected routes when JWT token is missing', async () => {
@@ -1617,7 +1654,7 @@ describe('Core router broad route coverage', () => {
     adminCore.validateAdminRole.mockResolvedValueOnce({ isValidated: false, rcAccountId: 'rc-account-1' });
     await expect(request(app).post('/plugin/register').query({ rcAccessToken: 'rc-token' }).send({ pluginId: 'p1', rcAccountId: 'rc-account-1' })).resolves.toMatchObject({ status: 403 });
 
-    adminCore.validateAdminRole.mockResolvedValueOnce({ isValidated: true, rcAccountId: 'different-account' });
+    adminCore.validateAdminRole.mockResolvedValueOnce({ isValidated: true, rcAccountId: '' });
     await expect(request(app).post('/plugin/register').query({ rcAccessToken: 'rc-token' }).send({ pluginId: 'p1', rcAccountId: 'rc-account-1' })).resolves.toMatchObject({ status: 403 });
 
     pluginCore.registerPluginAccount.mockRejectedValueOnce(new Error('register failed'));
@@ -1629,7 +1666,7 @@ describe('Core router broad route coverage', () => {
     adminCore.validateAdminRole.mockResolvedValueOnce({ isValidated: false, rcAccountId: 'rc-account-1' });
     await expect(request(app).delete('/plugin/unregister').query({ rcAccessToken: 'rc-token', pluginId: 'p1', rcAccountId: 'rc-account-1' })).resolves.toMatchObject({ status: 403 });
 
-    adminCore.validateAdminRole.mockResolvedValueOnce({ isValidated: true, rcAccountId: 'different-account' });
+    adminCore.validateAdminRole.mockResolvedValueOnce({ isValidated: true, rcAccountId: '' });
     await expect(request(app).delete('/plugin/unregister').query({ rcAccessToken: 'rc-token', pluginId: 'p1', rcAccountId: 'rc-account-1' })).resolves.toMatchObject({ status: 403 });
 
     pluginCore.unregisterPluginAccount.mockRejectedValueOnce(new Error('unregister failed'));

@@ -1,4 +1,5 @@
 import type { JsonObject } from './json';
+import type { ValidateApiKeyLogin, ValidateApiKeyUserSave } from './auth';
 
 export type ConnectorInterfaceFunction = (...args: any[]) => unknown;
 
@@ -6,6 +7,8 @@ export interface ConnectorImplementation {
   createCallLog?: ConnectorInterfaceFunction;
   updateCallLog?: ConnectorInterfaceFunction;
   getAuthType?: ConnectorInterfaceFunction;
+  validateApiKeyLogin?: ValidateApiKeyLogin;
+  validateApiKeyUserSave?: ValidateApiKeyUserSave;
   [key: string]: unknown;
 }
 
@@ -42,6 +45,7 @@ export interface GetPrivateConnectorListParams {
 
 export interface GetConnectorManifestParams extends GetPrivateConnectorListParams {
   connectorId: string;
+  devRcAccountId?: string | number;
   isPrivate?: boolean;
 }
 
@@ -137,6 +141,8 @@ export interface PerformProxyRequestParams {
   inputs?: Record<string, any>;
   user?: ProxyUserContext | null;
   authHeader?: string;
+  /** Used for failure logs when no stored user (and thus no platformAdditionalInfo.proxyId) exists yet, e.g. during login. */
+  proxyId?: string;
 }
 
 export interface ProxyResponse<TData = unknown> {

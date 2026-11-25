@@ -1,6 +1,7 @@
 
 /* eslint-disable no-param-reassign */
 // @ts-check
+import type { ValidateApiKeyLogin, ValidateApiKeyUserSave } from '@app-connect/core/types';
 
 const axios = /** @type {any} */ (require('axios'));
 const moment = /** @type {any} */ (require('moment-timezone'));
@@ -8,6 +9,7 @@ const { parsePhoneNumber } = /** @type {any} */ (require('awesome-phonenumber'))
 const jwt = /** @type {any} */ (require('@app-connect/core/lib/jwt'));
 const { UserModel } = /** @type {any} */ (require('@app-connect/core/models/userModel'));
 const { AdminConfigModel } = /** @type {any} */ (require('@app-connect/core/models/adminConfigModel'));
+const { findMappedCrmUserIdBySubmission } = /** @type {any} */ (require('@app-connect/core/lib/userMapping'));
 const { LOG_DETAILS_FORMAT_TYPE } = /** @type {any} */ (require('@app-connect/core/lib/constants'));
 const logger = /** @type {any} */ (require('@app-connect/core/lib/logger'));
 const { handleDatabaseError } = /** @type {any} */ (require('@app-connect/core/lib/errorHandler'));
@@ -25,17 +27,70 @@ function getBasicAuth({ apiKey }) {
     return Buffer.from(`${apiKey}:`).toString('base64');
 }
 
+const validateApiKeyLogin = (({ rcAccountId }) => {
+    if (!rcAccountId) {
+        return { messageType: 'warning', message: 'Sign in to RingCentral before connecting to Insightly.' };
+    }
+}) satisfies ValidateApiKeyLogin;
+
+const validateApiKeyUserSave: ValidateApiKeyUserSave = ({ existingUser, platformUserInfo, rcAccountId, accessToken }) => {
+    const loginDenial = validateApiKeyLogin({ rcAccountId });
+    if (loginDenial) return loginDenial;
+    if (!existingUser) return;
+
+    const savedInstanceId = existingUser.platformAdditionalInfo?.insightlyInstanceId;
+    // Disconnect clears accessToken, but older logins also stored the authenticated key in connector data.
+    const savedApiKey = existingUser.accessToken || existingUser.platformAdditionalInfo?.apiKey;
+    const matchesInstance = savedInstanceId == null
+        ? typeof savedApiKey === 'string' && savedApiKey.length > 0 && savedApiKey === accessToken
+        : savedInstanceId === platformUserInfo.platformAdditionalInfo?.insightlyInstanceId;
+    if (existingUser.platform !== 'insightly' || existingUser.rcAccountId !== rcAccountId || !matchesInstance) {
+        return {
+            messageType: 'warning',
+            message: 'This Insightly connection could not be verified for your RingCentral account.'
+        };
+    }
+};
+
+function requireInsightlyApiUrl(value: unknown): URL {
+    const url = new URL(typeof value === 'string' ? value : '');
+    if (url.protocol !== 'https:'
+        || !/^api(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)?\.insightly\.com$/.test(url.hostname)
+        || url.port || url.username || url.password || url.search || url.hash) {
+        throw new Error('Invalid Insightly API URL');
+    }
+    return url;
+}
+
 async function getUserInfo({ authHeader, additionalInfo }) {
     try {
-        additionalInfo.apiUrl = additionalInfo.apiUrl.split('/v')[0];
-        const userInfoResponse = await axios.get(`${additionalInfo.apiUrl}/${process.env.INSIGHTLY_API_VERSION}/users/me`, {
+        const endpoint = requireInsightlyApiUrl(additionalInfo?.apiUrl);
+        if (!/^\/(?:v\d+(?:\.\d+)?\/?)?$/i.test(endpoint.pathname)) {
+            throw new Error('Invalid Insightly API base path');
+        }
+        const userPath = `/${process.env.INSIGHTLY_API_VERSION}/users/me`;
+        let origin = endpoint.origin;
+        const userInfoResponse = await axios.get(`${origin}${userPath}`, {
             headers: {
                 'Authorization': authHeader
+            },
+            maxRedirects: 3,
+            beforeRedirect: (options: { href?: string; headers: Record<string, string> }) => {
+                const destination = requireInsightlyApiUrl(options.href);
+                if (destination.pathname.toLowerCase() !== userPath.toLowerCase()) {
+                    throw new Error('Invalid Insightly identity endpoint');
+                }
+                origin = destination.origin;
+                options.headers.Authorization = authHeader;
             }
-        });;
+        });
+        const { USER_ID: userId, INSTANCE_ID: instanceId } = userInfoResponse.data;
+        if (!Number.isSafeInteger(userId) || userId <= 0 || !Number.isSafeInteger(instanceId) || instanceId <= 0) {
+            throw new Error('Insightly did not return a valid user and instance identity');
+        }
         // Insightly timezone = server location + non-standard tz area id (eg.'Central Standard Time')
         // We use UTC here for now
-        const id = `${userInfoResponse.data.USER_ID.toString()}-insightly`;
+        const id = `${userId}-insightly`;
         const name = `${userInfoResponse.data.FIRST_NAME} ${userInfoResponse.data.LAST_NAME}`;
         let timezoneOffset = 0;
         const timezoneName = userInfoResponse.data.TIMEZONE_ID;
@@ -53,7 +108,11 @@ async function getUserInfo({ authHeader, additionalInfo }) {
                 name,
                 timezoneName,
                 timezoneOffset,
-                platformAdditionalInfo: additionalInfo
+                platformAdditionalInfo: {
+                    ...additionalInfo,
+                    apiUrl: origin,
+                    insightlyInstanceId: instanceId
+                }
             },
             returnMessage: {
                 messageType: 'success',
@@ -565,7 +624,7 @@ async function createCallLog({ user, contactInfo, authHeader, callLog, additiona
 
         if (!assigneeId) {
             const adminConfig = await AdminConfigModel.findByPk(hashedAccountId);
-            assigneeId = toInsightlyUserId(adminConfig?.userMappings?.find(mapping => typeof (mapping.rcExtensionId) === 'string' ? mapping.rcExtensionId == additionalSubmission.adminAssignedUserRcId : mapping.rcExtensionId.includes(additionalSubmission.adminAssignedUserRcId))?.crmUserId);
+            assigneeId = toInsightlyUserId(findMappedCrmUserIdBySubmission(adminConfig?.userMappings, additionalSubmission));
         }
     }
 
@@ -607,12 +666,14 @@ async function createCallLog({ user, contactInfo, authHeader, callLog, additiona
             });
         if (additionalSubmission != null) {
             // add org link
-            if (additionalSubmission.organization != null) {
+            // The call log form field is `organisation`; `organization` is kept for older callers.
+            const organisationId = additionalSubmission.organisation ?? additionalSubmission.organization;
+            if (organisationId != null) {
                 await axios.post(
                     `${user.platformAdditionalInfo.apiUrl}/${process.env.INSIGHTLY_API_VERSION}/events/${addLogRes.data.EVENT_ID}/links`,
                     {
                         LINK_OBJECT_NAME: 'Organisation',
-                        LINK_OBJECT_ID: additionalSubmission.organization
+                        LINK_OBJECT_ID: organisationId
                     },
                     {
                         headers: { 'Authorization': authHeader }
@@ -684,7 +745,7 @@ async function updateCallLog({ user, existingCallLog, authHeader, subject, start
     let assigneeId = null;
     if (additionalSubmission?.isAssignedToUser) {
         const adminConfig = await AdminConfigModel.findByPk(hashedAccountId);
-        assigneeId = toInsightlyUserId(adminConfig?.userMappings?.find(mapping => typeof (mapping.rcExtensionId) === 'string' ? mapping.rcExtensionId == additionalSubmission.adminAssignedUserRcId : mapping.rcExtensionId.includes(additionalSubmission.adminAssignedUserRcId))?.crmUserId);
+        assigneeId = toInsightlyUserId(findMappedCrmUserIdBySubmission(adminConfig?.userMappings, additionalSubmission));
     }
 
     const putBody: any = {
@@ -749,75 +810,43 @@ async function getCallLog({ user, callLogId, authHeader }) {
 }
 
 async function upsertCallDisposition({ user, existingCallLog, authHeader, dispositions }) {
-    if (!dispositions.organisation && !dispositions.opportunity && !dispositions.project) {
+    const linkTargets = [
+        { linkObjectName: 'Organisation', linkObjectId: dispositions.organisation },
+        { linkObjectName: 'Opportunity', linkObjectId: dispositions.opportunity },
+        { linkObjectName: 'Project', linkObjectId: dispositions.project }
+    ].filter(target => !!target.linkObjectId);
+    if (linkTargets.length === 0) {
         return {
             logId: null
         };
     }
     const existingInsightlyLogId = existingCallLog.thirdPartyLogId;
+    const eventLinksUrl = `${user.platformAdditionalInfo.apiUrl}/${process.env.INSIGHTLY_API_VERSION}/events/${existingInsightlyLogId}/links`;
 
     const getLogRes = await axios.get(
         `${user.platformAdditionalInfo.apiUrl}/${process.env.INSIGHTLY_API_VERSION}/events/${existingInsightlyLogId}`,
         {
             headers: { 'Authorization': authHeader }
         });
-    // org: if different, DELETE link then CREATE
-    const orgLink = getLogRes.data.LINKS.find(l => l.LINK_OBJECT_NAME === 'Organisation');
-    if (dispositions.organisation) {
-        if (orgLink && orgLink.LINK_OBJECT_ID !== dispositions.organisation) {
+    const existingLinks = getLogRes.data.LINKS ?? [];
+    for (const { linkObjectName, linkObjectId } of linkTargets) {
+        const existingLink = existingLinks.find(l => l.LINK_OBJECT_NAME === linkObjectName);
+        // Already linked to the chosen record: posting it again would add a duplicate link.
+        if (existingLink && String(existingLink.LINK_OBJECT_ID) === String(linkObjectId)) {
+            continue;
+        }
+        if (existingLink) {
             await axios.delete(
-                `${user.platformAdditionalInfo.apiUrl}/${process.env.INSIGHTLY_API_VERSION}/events/${existingInsightlyLogId}/links/${orgLink.LINK_ID}`,
+                `${eventLinksUrl}/${existingLink.LINK_ID}`,
                 {
                     headers: { 'Authorization': authHeader }
                 });
         }
         await axios.post(
-            `${user.platformAdditionalInfo.apiUrl}/${process.env.INSIGHTLY_API_VERSION}/events/${existingInsightlyLogId}/links`,
+            eventLinksUrl,
             {
-                LINK_OBJECT_NAME: 'Organisation',
-                LINK_OBJECT_ID: dispositions.organisation
-            },
-            {
-                headers: { 'Authorization': authHeader }
-            });
-    }
-
-    // opportunity
-    const opportunityLink = getLogRes.data.LINKS.find(l => l.LINK_OBJECT_NAME === 'Opportunity');
-    if (dispositions.opportunity) {
-        if (opportunityLink && opportunityLink.LINK_OBJECT_ID !== dispositions.opportunity) {
-            await axios.delete(
-                `${user.platformAdditionalInfo.apiUrl}/${process.env.INSIGHTLY_API_VERSION}/events/${existingInsightlyLogId}/links/${opportunityLink.LINK_ID}`,
-                {
-                    headers: { 'Authorization': authHeader }
-                });
-        }
-        await axios.post(
-            `${user.platformAdditionalInfo.apiUrl}/${process.env.INSIGHTLY_API_VERSION}/events/${existingInsightlyLogId}/links`,
-            {
-                LINK_OBJECT_NAME: 'Opportunity',
-                LINK_OBJECT_ID: dispositions.opportunity
-            },
-            {
-                headers: { 'Authorization': authHeader }
-            });
-    }
-
-    // project
-    const projectLink = getLogRes.data.LINKS.find(l => l.LINK_OBJECT_NAME === 'Project');
-    if (dispositions.project) {
-        if (projectLink && projectLink.LINK_OBJECT_ID !== dispositions.project) {
-            await axios.delete(
-                `${user.platformAdditionalInfo.apiUrl}/${process.env.INSIGHTLY_API_VERSION}/events/${existingInsightlyLogId}/links/${projectLink.LINK_ID}`,
-                {
-                    headers: { 'Authorization': authHeader }
-                });
-        }
-        await axios.post(
-            `${user.platformAdditionalInfo.apiUrl}/${process.env.INSIGHTLY_API_VERSION}/events/${existingInsightlyLogId}/links`,
-            {
-                LINK_OBJECT_NAME: 'Project',
-                LINK_OBJECT_ID: dispositions.project
+                LINK_OBJECT_NAME: linkObjectName,
+                LINK_OBJECT_ID: linkObjectId
             },
             {
                 headers: { 'Authorization': authHeader }
@@ -1029,6 +1058,8 @@ function getIanaTimeZone({ timeZone }) {
 
 exports.getAuthType = getAuthType;
 exports.getBasicAuth = getBasicAuth;
+exports.validateApiKeyLogin = validateApiKeyLogin;
+exports.validateApiKeyUserSave = validateApiKeyUserSave;
 exports.getUserInfo = getUserInfo;
 exports.getUserList = getUserList;
 exports.createCallLog = createCallLog;

@@ -101,6 +101,8 @@ The flow is:
 
 Connector code usually does not need to know whether credentials came from `getOauthInfo()` or managed OAuth. On callback, App Connect still calls `getOauthInfo()` and then layers the admin-managed values (client ID, client secret, token URL, authorization URL, redirect URI, scopes, hostname) on top of it. Managed values win for those fields; any other setting returned by `getOauthInfo()`, such as a proxy connector's `tokenEndpointAuthMethod`, stays in effect.
 
+For a browser callback to a trusted App Connect server, send the RingCentral access token in the `X-RC-Access-Token` header. Core uses the verified RingCentral identity for managed OAuth settings and account association. Without account proof, legacy clients can exchange a regular CRM authorization code using connector-level configuration. Account-level managed settings and account binding require verification.
+
 ### Step 4: Implement the required interfaces
 
 Required interfaces:
@@ -164,6 +166,13 @@ API-key connectors define a login form in `auth.apiKey.page.content[]`. As with 
     ```
 
 App Connect passes the final resolved credential fields to `getUserInfo()` as `additionalInfo`. It also passes `apiKey` as the selected API-key value.
+
+API-key connectors can optionally implement two validation hooks:
+
+- `validateApiKeyLogin({ rcAccountId, rcExtensionId })` runs before the connector contacts the CRM. The IDs come from a verified RingCentral access token when one is supplied.
+- `validateApiKeyUserSave({ existingUser, platformUserInfo, rcAccountId, accessToken })` runs after CRM authentication and before writing the user record. Core reads and locks any existing record in the same transaction as the write.
+
+Return a `ReturnMessage` to deny the login, or return `undefined` to continue. Keep provider ownership rules in the connector. The save hook should inspect the supplied values without changing the user record or logging credentials.
 
 ### Step 3: Admin-managed API-key fields (optional)
 

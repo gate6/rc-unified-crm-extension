@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "App Connect Connector Server API",
-    "version": "2.0.5",
+    "version": "2.0.7",
     "description": "HTTP API exposed by an App Connect connector server (called the CRM or adapter server in older code). The configured manifest serverUrl is the HTTPS base URL, without a trailing slash, to which App Connect appends these paths. The contract combines shared @app-connect/core routes with connector-specific routes implemented by this server; fields and supported capabilities can vary by connector where an operation delegates to a connector interface.\n\nAuthorization: userJwt is an App Connect CRM-session JWT issued by /apiKeyLogin or /oauth-callback; it is not a RingCentral OAuth token. X-RC-Access-Token carries a RingCentral OAuth credential for RingCentral user or administrator validation. Legacy jwtToken and rcAccessToken query parameters remain active for older clients, but credentials in URLs can leak through logs and browser history and should be avoided.\n\nLegacy response convention: some connector operations return HTTP 200 with successful: false and returnMessage when the request was processed but the CRM operation failed. Callers must inspect the response body rather than treating every 2xx response as business success. Payloads can contain CRM records, communications content, recording URLs, and access tokens; do not log credentials or retain personal data beyond the workflow that requires it.\n\nThis public reference omits internal and application-specific endpoints.",
     "contact": {
       "name": "RingCentral Labs",
@@ -284,7 +284,7 @@
                   "version": {
                     "summary": "Server version",
                     "value": {
-                      "version": "2.0.5"
+                      "version": "2.0.7"
                     }
                   }
                 }
@@ -304,6 +304,15 @@
         "summary": "CRM OAuth callback",
         "operationId": "getOauthCallback",
         "parameters": [
+          {
+            "name": "X-RC-Access-Token",
+            "in": "header",
+            "required": false,
+            "description": "RingCentral access token used to verify account and extension identity for browser callbacks. Managed OAuth configuration and account binding require verified identity.",
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "state",
             "in": "query",
@@ -365,7 +374,7 @@
             "name": "rcAccountId",
             "in": "query",
             "required": false,
-            "description": "Optional RingCentral account context forwarded to connectors that bind CRM OAuth to an account.",
+            "description": "Optional account ID for compatibility. When the callback has verified RingCentral identity, a supplied ID must match that identity.",
             "schema": {
               "type": "string"
             }
@@ -374,7 +383,7 @@
             "name": "rcExtensionId",
             "in": "query",
             "required": false,
-            "description": "Optional RingCentral extension context forwarded to connectors that bind CRM OAuth to a user.",
+            "description": "Optional extension ID for compatibility. When the callback has verified RingCentral identity, a supplied ID must match that identity.",
             "schema": {
               "type": "string"
             }
@@ -405,9 +414,15 @@
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "description": "The supplied RingCentral access token could not be verified."
+          },
+          "403": {
+            "description": "The supplied RingCentral identity does not match, or the MCP OAuth session is invalid, expired, or already claimed."
           }
         },
-        "description": "Completes connector OAuth by passing the provider result and connector context to the selected connector, storing the resulting CRM credentials, and issuing an App Connect CRM-session JWT. Browser flows restore context from state or callbackUri. Connector-specific query fields such as account, extension, email, or username can also be forwarded. MCP authorization stores the completed session server-side and returns plain text instead of a browser token."
+        "description": "Completes connector OAuth, stores the resulting CRM credentials, and issues an App Connect CRM-session JWT. Browser callbacks may verify RingCentral identity using the access-token header. Legacy browser callbacks without that header use connector credentials and cannot bind a RingCentral account. MCP callbacks claim a pending server-side authorization session and return plain text instead of a browser token."
       }
     },
     "/apiKeyLogin": {
@@ -3177,7 +3192,7 @@
             "legacyRingCentralAccessToken": []
           }
         ],
-        "description": "Installs a plugin for a RingCentral account. The route validates administrator access and account identity, resolves the selected platform entry from the Developer Console plugin manifest, calls its registration URL with the short-lived RingCentral administrator token, and stores the returned opaque plugin credential and manifest metadata."
+        "description": "Installs a plugin for a RingCentral account. The route validates administrator access and derives the account from the RingCentral token, resolves the selected platform entry from the Developer Console plugin manifest, calls its registration URL with the short-lived RingCentral administrator token, and stores the returned opaque plugin credential and manifest metadata."
       }
     },
     "/plugin/unregister": {
@@ -3201,8 +3216,9 @@
           {
             "name": "rcAccountId",
             "in": "query",
-            "required": true,
-            "description": "RingCentral account that owns the local plugin registration. It must match the administrator token.",
+            "required": false,
+            "deprecated": true,
+            "description": "Ignored legacy field. The server derives the RingCentral account from the access token.",
             "schema": {
               "type": "string",
               "minLength": 1
@@ -3238,7 +3254,7 @@
             "legacyRingCentralAccessToken": []
           }
         ],
-        "description": "Removes the account's local App Connect plugin registration after RingCentral administrator validation. The current protocol does not notify the remote plugin server or revoke its credential, so providers need their own stale-account cleanup and retention policy."
+        "description": "Removes the account's local App Connect plugin registration for the account derived from the RingCentral administrator token. The current protocol does not notify the remote plugin server or revoke its credential, so providers need their own stale-account cleanup and retention policy."
       }
     },
     "/plugin/licenseStatus": {
@@ -3295,7 +3311,7 @@
           "Plugins"
         ],
         "summary": "Receive an async plugin callback",
-        "description": "Completes a callback-enabled asynchronous call-plugin task identified by its random task UUID. The UUID is a bearer capability and expires after seven days. A successful report appends note to the existing CRM activity and deletes the task; a plugin-reported failure marks the task failed and is acknowledged with HTTP 200.",
+        "description": "Completes an asynchronous call, SMS or fax plugin task identified by its random task UUID. The UUID is a bearer capability and expires after seven days. A successful call report appends note to the CRM activity; SMS/fax reports only record completion. Terminal tasks retain minimal analytics tombstones until expiry to suppress duplicate callbacks. A plugin-reported failure is acknowledged with HTTP 200.",
         "operationId": "postPluginAsyncCallback",
         "parameters": [
           {
@@ -3349,12 +3365,19 @@
         ],
         "summary": "Generate an admin report",
         "operationId": "getRingCentralAdminReport",
+        "description": "Returns the company report when the caller is a RingCentral administrator for the account associated with the App Connect session.",
         "responses": {
           "200": {
             "$ref": "#/components/responses/OkJson"
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "description": "The RingCentral access-token header is missing."
+          },
+          "403": {
+            "description": "The caller lacks administrator access for the App Connect session account."
           }
         },
         "security": [
@@ -3366,6 +3389,15 @@
           }
         ],
         "parameters": [
+          {
+            "name": "X-RC-Access-Token",
+            "in": "header",
+            "required": true,
+            "description": "RingCentral access token used to verify administrator privileges and account identity.",
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "timezone",
             "in": "query",
@@ -3404,8 +3436,7 @@
               "type": "string"
             }
           }
-        ],
-        "description": "Generates an account-level RingCentral calls and messages report using OAuth credentials previously stored for the RingCentral account associated with userJwt. The route authenticates an App Connect CRM user but does not independently verify that the caller is currently a RingCentral administrator."
+        ]
       }
     },
     "/ringcentral/admin/userReport": {
@@ -3553,6 +3584,25 @@
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
+          },
+          "503": {
+            "description": "Error-report storage is unavailable or is not configured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "unavailable": {
+                    "summary": "Optional report storage unavailable",
+                    "value": {
+                      "successful": false,
+                      "message": "Error report storage is unavailable"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4295,7 +4345,6 @@
                 "summary": "Register a shared plugin",
                 "value": {
                   "pluginId": "plugin.example",
-                  "rcAccountId": "123456789",
                   "pluginAccess": "shared",
                   "pluginName": "examplePlugin"
                 }
@@ -6182,11 +6231,11 @@
         "properties": {
           "successful": {
             "type": "boolean",
-            "description": "JSON boolean describing plugin work: true requests a CRM note update; false records task failure."
+            "description": "JSON boolean describing plugin work: true records completion and requests a CRM note update for call tasks; false records task failure."
           },
           "note": {
             "type": "string",
-            "description": "Text appended to existing CRM Agent notes when successful is true. Ignored when false."
+            "description": "Text appended to existing CRM Agent notes for call tasks when successful is true. Ignored for SMS/fax or when false."
           },
           "message": {
             "type": "string",
@@ -6194,7 +6243,7 @@
           }
         },
         "additionalProperties": true,
-        "description": "Plugin completion report for a callback-enabled asynchronous call task."
+        "description": "Plugin completion report for a callback-enabled asynchronous call, SMS or fax task."
       },
       "AsyncPluginCallbackResponse": {
         "type": "object",
@@ -6444,7 +6493,8 @@
                 "type": "number"
               }
             ],
-            "description": "RingCentral account that will receive the plugin."
+            "description": "Ignored legacy field. The server derives the RingCentral account from the access token.",
+            "deprecated": true
           },
           "ownerRcAccountId": {
             "anyOf": [
@@ -6474,8 +6524,7 @@
           }
         },
         "required": [
-          "pluginId",
-          "rcAccountId"
+          "pluginId"
         ],
         "additionalProperties": false,
         "description": "Plugin catalog identity and RingCentral account context used for installation.",
@@ -7245,9 +7294,18 @@
             "description": "Appointment description or agenda."
           },
           "startTimeUtc": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+              },
+              {
+                "type": "string",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+              }
+            ],
             "type": "string",
-            "format": "date-time",
-            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
             "description": "Appointment start timestamp, including its UTC offset."
           },
           "durationMinutes": {
@@ -7325,9 +7383,18 @@
                 "description": "Replacement set of associated CRM contacts."
               },
               "startTimeUtc": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  }
+                ],
                 "type": "string",
-                "format": "date-time",
-                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
                 "description": "Replacement start timestamp, including its UTC offset."
               },
               "durationMinutes": {
@@ -7364,9 +7431,18 @@
                 "description": "Replacement set of associated CRM contacts."
               },
               "startTime": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  }
+                ],
                 "type": "string",
-                "format": "date-time",
-                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
                 "description": "Deprecated replacement start time in ISO 8601 form with an explicit offset. The paired durationMinutes field is required."
               },
               "durationMinutes": {
@@ -7675,9 +7751,18 @@
           "startTimeUtc": {
             "nullable": true,
             "description": "Appointment start timestamp, including its UTC offset.",
-            "type": "string",
-            "format": "date-time",
-            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+              },
+              {
+                "type": "string",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+              }
+            ],
+            "type": "string"
           },
           "durationMinutes": {
             "nullable": true,

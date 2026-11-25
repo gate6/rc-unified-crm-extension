@@ -25,6 +25,8 @@ jest.mock('../../models/dynamo/connectorSchema', () => ({
   }
 }));
 jest.mock('axios');
+jest.mock('../../lib/analytics', () => ({ track: jest.fn() }));
+const analytics = require('../../lib/analytics');
 
 const logHandler = require('../../handlers/log');
 const { CallLogModel } = require('../../models/callLogModel');
@@ -39,6 +41,11 @@ const { NoteCache } = require('../../models/dynamo/noteCacheSchema');
 const { Connector } = require('../../models/dynamo/connectorSchema');
 const axios = require('axios');
 const { sequelize } = require('../../models/sequelize');
+const originalNodeEnv = process.env.NODE_ENV;
+afterEach(() => {
+  if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+  else process.env.NODE_ENV = originalNodeEnv;
+});
 const { getHashValue } = require('../../lib/util');
 const { MessageLogResponseSchema } = require('../../contracts');
 const {
@@ -121,11 +128,14 @@ describe('Log Handler', () => {
       activityCompletionReady: true
     };
 
-    async function runAsyncCallPluginLog() {
+    async function runAsyncCallPluginLog(overrides: any = {}) {
+      const endpointUrl = overrides.endpointUrl ?? 'https://plugins.example.com/plugin/asyncPlugin';
+      const tokenSyncUrl = overrides.tokenSyncUrl ?? 'https://plugins.example.com/plugin/asyncPlugin/token';
+      const isAsync = overrides.isAsync ?? true;
       const originalAppServer = process.env.APP_SERVER;
       process.env.APP_SERVER = 'https://app.example.com';
       try {
-        await UserModel.create(mockUser);
+        await UserModel.create({ ...mockUser, hashedRcExtensionId: 'owner-hash' });
         await AccountDataModel.create({
           rcAccountId: mockUser.rcAccountId,
           platformName: 'asyncPlugin',
@@ -133,9 +143,9 @@ describe('Log Handler', () => {
           data: {
             name: 'plugin.async',
             supportedLogTypes: ['call'],
-            isAsync: true,
-            endpointUrl: 'https://plugins.example.com/plugin/asyncPlugin',
-            tokenSyncUrl: 'https://plugins.example.com/plugin/asyncPlugin/token',
+            isAsync,
+            endpointUrl,
+            tokenSyncUrl,
             jwtToken: 'plugin-jwt-token'
           }
         });
@@ -159,7 +169,7 @@ describe('Log Handler', () => {
               }
             });
           }
-          return Promise.resolve({ data: { accepted: true }, headers: {} });
+          return Promise.resolve({ data: isAsync ? { accepted: true } : mockIncomingData, headers: {} });
         });
 
         const result = await logHandler.createCallLog({
@@ -179,7 +189,8 @@ describe('Log Handler', () => {
         return {
           result,
           cache,
-          pluginCall
+          pluginCall,
+          connector: mockConnector
         };
       } finally {
         if (originalAppServer) {
@@ -189,6 +200,62 @@ describe('Log Handler', () => {
         }
       }
     }
+
+    test.each([false, true])('runs an installed local HTTP call plugin in development with isAsync=%s', async (isAsync) => {
+      process.env.NODE_ENV = 'development';
+      const endpointUrl = 'http://localhost:6067/plugin';
+      const { result, cache, connector } = await runAsyncCallPluginLog({ endpointUrl, tokenSyncUrl: 'http://localhost:6067/token', isAsync });
+      expect(result.successful).toBe(true);
+      expect(connector.createCallLog).toHaveBeenCalledTimes(1);
+      expect(axios.post.mock.calls.some(([target]) => target === endpointUrl)).toBe(true);
+      if (isAsync) expect(cache.status).not.toBe('failed');
+    });
+
+    test.each(['endpointUrl', 'tokenSyncUrl'])('blocks a stored async %s without rolling back CRM logging', async (field) => {
+      process.env.NODE_ENV = 'production';
+      const url = 'https://127.0.0.1/private';
+      const { result, cache } = await runAsyncCallPluginLog({ [field]: url });
+      expect(result.successful).toBe(true);
+      expect(cache.status).toBe('failed');
+      expect(axios.post.mock.calls.some(([target]) => target === url)).toBe(false);
+    });
+
+    test('blocks a stored synchronous private endpoint before primary CRM logging', async () => {
+      process.env.NODE_ENV = 'production';
+      const url = 'https://127.0.0.1/private';
+      const { result, connector } = await runAsyncCallPluginLog({ endpointUrl: url, isAsync: false });
+      expect(result.successful).toBe(false);
+      expect(connector.createCallLog).not.toHaveBeenCalled();
+      expect(axios.post.mock.calls.some(([target]) => target === url)).toBe(false);
+    });
+
+    test('should not create a second CRM log when the same call arrives with a different sessionId format', async () => {
+      await CallLogModel.create({
+        id: 'tel-session-123',
+        sessionId: '3561547735011',
+        platform: 'testCRM',
+        thirdPartyLogId: 'third-party-first',
+        userId: 'test-user-id'
+      });
+      const mockConnector = { createCallLog: jest.fn() };
+      connectorRegistry.getConnector.mockReturnValue(mockConnector);
+
+      const result = await logHandler.createCallLog({
+        platform: 'testCRM',
+        userId: 'test-user-id',
+        incomingData: {
+          ...mockIncomingData,
+          logInfo: { ...mockIncomingData.logInfo, sessionId: 'tel-session-123' }
+        },
+        hashedAccountId: 'hashed-123',
+        isFromSSCL: false
+      });
+
+      expect(result.successful).toBe(false);
+      expect(result.returnMessage.messageType).toBe('warning');
+      expect(mockConnector.createCallLog).not.toHaveBeenCalled();
+      expect(await CallLogModel.count({ where: { id: 'tel-session-123' } })).toBe(1);
+    });
 
     test('should return warning when call log already exists for session', async () => {
       // Arrange
@@ -599,11 +666,12 @@ describe('Log Handler', () => {
       expect(axios.post).toHaveBeenCalledWith(
         'https://plugins.example.com/plugin/testPlugin',
         { data: mockIncomingData, config: null, hashedExtensionId: null },
-        {
+        expect.objectContaining({
+          proxy: false,
           headers: {
             Authorization: 'Bearer plugin-jwt-token'
           }
-        }
+        })
       );
     });
 
@@ -674,6 +742,8 @@ describe('Log Handler', () => {
       expect(cache.status).toBe('pending');
       expect(cache.userId).toBe('test-user-id');
       expect(cache.data.pluginId).toBe('asyncPlugin');
+      expect(analytics.track).toHaveBeenCalledWith(expect.objectContaining({ eventName: 'Plugin Execution Started', extensionId: 'owner-hash', extras: expect.objectContaining({ pluginId: 'asyncPlugin', executionMode: 'async', executionId: cache.id }) }));
+      expect(analytics.track).not.toHaveBeenCalledWith(expect.objectContaining({ eventName: 'Plugin Execution Finished' }));
       expect(cache.data.sessionId).toBe('session-123');
       expect(cache.data.thirdPartyLogId).toBe('new-log-async');
       expect(cache.expiry.getTime() - Date.now()).toBeGreaterThan(6 * 24 * 60 * 60 * 1000);
@@ -688,9 +758,10 @@ describe('Log Handler', () => {
         config: null,
         asyncTaskId: cache.id,
         callbackUrl: `https://app.example.com/plugin/async-callback/${cache.id}`,
-        hashedExtensionId: null
+        hashedExtensionId: 'owner-hash'
       });
-      expect(pluginCall[2]).toEqual({
+      expect(pluginCall[2]).toMatchObject({
+        proxy: false,
         headers: {
           Authorization: 'Bearer synced-plugin-jwt'
         }
@@ -1617,6 +1688,41 @@ describe('Log Handler', () => {
   });
 
   describe('createMessageLog', () => {
+    test.each([
+      { type: 'SMS', isAsync: false }, { type: 'Fax', isAsync: false },
+      { type: 'SMS', isAsync: true }, { type: 'Fax', isAsync: true },
+    ])('blocks a stored $type endpoint with isAsync=$isAsync and preserves dispatch semantics', async ({ type, isAsync }) => {
+      process.env.NODE_ENV = 'production';
+      const originalServer = process.env.APP_SERVER;
+      process.env.APP_SERVER = 'https://app.example.com';
+      try {
+        await UserModel.create({ id: 'private-message-user', platform: 'testCRM', rcAccountId: 'private-message-account', accessToken: 'token', platformAdditionalInfo: {} });
+        const incomingData = { logInfo: { messages: [{ id: 'private-message', type, subject: 'Message', direction: 'Outbound', creationTime: new Date() }], correspondents: [{ phoneNumber: '+15550000001' }], conversationId: 'private-conversation', conversationLogId: 'private-log' }, contactId: 'contact', contactName: 'Contact', additionalSubmission: {} };
+        await AccountDataModel.create({ rcAccountId: 'private-message-account', platformName: 'private-message-plugin', dataKey: 'pluginData', data: { supportedLogTypes: [type.toLowerCase()], isAsync, endpointUrl: 'https://127.0.0.1/private', tokenSyncUrl: 'https://plugins.example.com/token', jwtToken: 'opaque-token' } });
+        const connector = { getAuthType: jest.fn().mockResolvedValue('apiKey'), getBasicAuth: jest.fn().mockReturnValue('credentials'), createMessageLog: jest.fn().mockResolvedValue({ logId: 'private-message-crm-log' }), updateMessageLog: jest.fn() };
+        connectorRegistry.getConnector.mockReturnValue(connector);
+        axios.post.mockResolvedValue({ data: incomingData, headers: {} });
+        const result = await logHandler.createMessageLog({ platform: 'testCRM', userId: 'private-message-user', incomingData });
+        expect(axios.post.mock.calls.some(([target]) => target === 'https://127.0.0.1/private')).toBe(false);
+        expect(result.successful).toBe(isAsync);
+        if (isAsync) {
+          expect(connector.createMessageLog).toHaveBeenCalledTimes(1);
+          let task;
+          for (let attempt = 0; attempt < 20; attempt++) {
+            task = await CacheModel.findOne({ where: { cacheKey: 'asyncPluginTask-private-message-plugin' } });
+            if (task?.status === 'failed') break;
+            await new Promise(setImmediate);
+          }
+          expect(task.status).toBe('failed');
+        } else {
+          expect(connector.createMessageLog).not.toHaveBeenCalled();
+        }
+      } finally {
+        if (originalServer === undefined) delete process.env.APP_SERVER;
+        else process.env.APP_SERVER = originalServer;
+      }
+    });
+
     test('should return warning when no messages to log', async () => {
       // Act
       const result = await logHandler.createMessageLog({
@@ -2243,15 +2349,18 @@ describe('Log Handler', () => {
       expect(axios.post).toHaveBeenCalledWith(
         'https://plugins.example.com/sms/token',
         {},
-        {
+        expect.objectContaining({
+          proxy: false,
           headers: {
             Authorization: 'Bearer old-plugin-jwt'
           }
-        }
+        })
       );
       expect(axios.post).toHaveBeenCalledWith(
         'https://plugins.example.com/sms',
-        {
+        expect.objectContaining({
+          asyncTaskId: expect.any(String),
+          callbackUrl: expect.stringContaining('/plugin/async-callback/'),
           data: {
             logInfo: expect.objectContaining({
               logInfo: expect.objectContaining({
@@ -2265,12 +2374,13 @@ describe('Log Handler', () => {
           config: {
             ignoredLetters: ['x']
           }
-        },
-        {
+        }),
+        expect.objectContaining({
+          proxy: false,
           headers: {
             Authorization: 'Bearer new-plugin-jwt'
           }
-        }
+        })
       );
 
       const pluginRecord = await AccountDataModel.findOne({
@@ -3991,6 +4101,33 @@ describe('Log Handler', () => {
   });
 
   describe('handleAsyncPluginCallback', () => {
+    test('rejects unrelated cache records without changing their state', async () => {
+      await CacheModel.create({ id: 'auth-task', cacheKey: 'auth-session', status: 'pending', data: { token: 'private' } });
+      expect((await logHandler.handleAsyncPluginCallback({ taskId: 'auth-task', body: { successful: true } })).statusCode).toBe(404);
+      expect((await CacheModel.findByPk('auth-task')).status).toBe('pending');
+      expect(analytics.track).not.toHaveBeenCalled();
+    });
+
+    test('records one terminal event for concurrent SMS callbacks without invoking CRM note updates', async () => {
+      await CacheModel.create({ id: 'sms-task', status: 'pending', cacheKey: 'asyncPluginTask-sms',
+        expiry: new Date(Date.now() + 60000), data: { logType: 'sms', analytics: {
+          startedAt: Date.now() - 100, identity: { extensionId: 'owner-hash' },
+          properties: { executionId: 'sms-task', pluginId: 'sms', executionMode: 'async' },
+        } } });
+      await Promise.all([true, true].map(successful => logHandler.handleAsyncPluginCallback({ taskId: 'sms-task', body: { successful } })));
+      expect(analytics.track.mock.calls.filter(([event]) => event.eventName === 'Plugin Execution Finished')).toHaveLength(1);
+      expect(analytics.track).toHaveBeenCalledWith(expect.objectContaining({ eventName: 'Plugin Execution Finished',
+        extras: expect.objectContaining({ outcome: 'success', executionId: 'sms-task' }) }));
+      expect(connectorRegistry.getConnector).not.toHaveBeenCalled();
+    });
+
+    test('does not revive a failed task on a repeated successful callback', async () => {
+      await CacheModel.create({ id: 'failed-task', status: 'failed', cacheKey: 'asyncPluginTask-call', data: {} });
+      expect((await logHandler.handleAsyncPluginCallback({ taskId: 'failed-task', body: { successful: true } })).statusCode).toBe(200);
+      expect(analytics.track).not.toHaveBeenCalled();
+      expect((await CacheModel.findByPk('failed-task')).status).toBe('failed');
+    });
+
     test('should return not found when callback task cache is missing', async () => {
       const result = await logHandler.handleAsyncPluginCallback({
         taskId: 'missing-task',
@@ -4006,7 +4143,7 @@ describe('Log Handler', () => {
       });
     });
 
-    test('should append callback note to call log and remove task cache on success', async () => {
+    test('should append callback note once and retain completed task until expiry', async () => {
       await UserModel.create({
         id: 'test-user-id',
         platform: 'testCRM',
@@ -4091,7 +4228,9 @@ describe('Log Handler', () => {
         composedLogDetails: 'Updated composed log',
         existingCallLogDetails: { id: 'log-1' }
       }));
-      expect(await CacheModel.findByPk('task-1')).toBeNull();
+      expect((await CacheModel.findByPk('task-1')).status).toBe('completed');
+      await logHandler.handleAsyncPluginCallback({ taskId: 'task-1', body: { successful: true, note: 'Callback note' } });
+      expect(mockConnector.updateCallLog).toHaveBeenCalledTimes(1);
     });
 
     test('should mark task cache failed when callback reports failure', async () => {
@@ -4127,7 +4266,7 @@ describe('Log Handler', () => {
       expect(cache.data.message).toBe('Plugin failed');
     });
 
-    test('should destroy expired task cache and return not found', async () => {
+    test('should mark expired task timed out and return not found', async () => {
       await CacheModel.create({
         id: 'task-expired',
         status: 'pending',
@@ -4154,7 +4293,7 @@ describe('Log Handler', () => {
         statusCode: 404,
         body: { successful: false, message: 'Async task not found' }
       });
-      expect(await CacheModel.findByPk('task-expired')).toBeNull();
+      expect((await CacheModel.findByPk('task-expired')).status).toBe('timed_out');
       expect(connectorRegistry.getConnector).not.toHaveBeenCalled();
     });
 

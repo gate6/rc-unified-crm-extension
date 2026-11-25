@@ -7,13 +7,15 @@
 
 const axios = /** @type {any} */ (require('axios'));
 const logger = require('../lib/logger');
+const DEV_PORTAL_DOMAIN_URL = 'https://appconnect.labs.ringcentral.com';
+// const DEV_PORTAL_DOMAIN_URL = 'http://localhost:6100';
 
 /**
  * @returns {Promise<DeveloperPortalConnectorList | null>}
  */
 async function getPublicConnectorList() {
     try {
-        const response = await axios.get('https://appconnect.labs.ringcentral.com/public-api/connectors');
+        const response = await axios.get(`${DEV_PORTAL_DOMAIN_URL}/public-api/connectors`);
         return response.data;
     } catch (error) {
         logger.error('Error getting public connector list:', error);
@@ -27,7 +29,10 @@ async function getPublicConnectorList() {
  */
 async function getPrivateConnectorList({ rcAccountId }) {
     try {
-        const response = await axios.get(`https://appconnect.labs.ringcentral.com/public-api/connectors/internal?accountId=${rcAccountId}`);
+        const response = await axios.get(`${DEV_PORTAL_DOMAIN_URL}/public-api/connectors/internal`, {
+            params: { accountId: String(rcAccountId) },
+            maxRedirects: 0,
+        });
         return response.data;
     } catch (error) {
         logger.error('Error getting private connector list:', error);
@@ -41,28 +46,32 @@ async function getPrivateConnectorList({ rcAccountId }) {
  */
 async function getConnectorManifest({ rcAccountId, devRcAccountId, connectorId, isPrivate = false }) {
     try {
-        let response = null;
-        if (devRcAccountId) {
-            response = await axios.get(`https://appconnect.labs.ringcentral.com/public-api/connectors/${connectorId}/manifest?access=internal&type=connector&accountId=${devRcAccountId}`);
+        if (typeof connectorId !== 'string' || !connectorId || /[^a-zA-Z0-9_.-]/.test(connectorId)
+            || connectorId === '.' || connectorId === '..') {
+            throw new Error('Invalid connector ID');
         }
-        else {
-            if (isPrivate) {
-                const privateConnectorList = /** @type {DeveloperPortalPrivateConnectorList} */ (await getPrivateConnectorList({ rcAccountId }));
-                if (privateConnectorList.privateConnectors.some(connector => connector.id === connectorId)) {
-                    response = await axios.get(`https://appconnect.labs.ringcentral.com/public-api/connectors/${connectorId}/manifest?access=internal&type=connector&accountId=${rcAccountId}`);
-                }
-                else if (privateConnectorList.sharedConnectors.some(connector => connector.id === connectorId)) {
-                    const targetConnector = privateConnectorList.sharedConnectors.find(connector => connector.id === connectorId);
-                    response = await axios.get(`https://appconnect.labs.ringcentral.com/public-api/connectors/${connectorId}/manifest?access=internal&type=connector&accountId=${targetConnector.accountId}`);
-                }
-                else {
-                    throw new Error('Connector not found');
-                }
+
+        let accountId = devRcAccountId;
+        if (!devRcAccountId && isPrivate) {
+            const privateConnectorList = await getPrivateConnectorList({ rcAccountId });
+            if (privateConnectorList?.privateConnectors.some(connector => connector.id === connectorId)) {
+                accountId = rcAccountId;
             }
             else {
-                response = await axios.get(`https://appconnect.labs.ringcentral.com/public-api/connectors/${connectorId}/manifest`);
+                const sharedConnector = privateConnectorList?.sharedConnectors.find(connector => connector.id === connectorId);
+                if (!sharedConnector) {
+                    throw new Error('Connector not found');
+                }
+                accountId = sharedConnector.accountId;
             }
         }
+
+        const response = await axios.get(`${DEV_PORTAL_DOMAIN_URL}/public-api/connectors/${connectorId}/manifest`, {
+            params: devRcAccountId || isPrivate
+                ? { access: 'internal', type: 'connector', accountId: String(accountId) }
+                : undefined,
+            maxRedirects: 0,
+        });
         return response.data;
     } catch (error) {
         logger.error('Error getting connector manifest:', error);

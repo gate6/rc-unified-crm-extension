@@ -110,6 +110,34 @@ describe('proxy engine utilities', () => {
     expect(args.headers.Authorization).toMatch(/^Basic /);
   });
 
+  test('performRequest sends no body on GET without a configured body but keeps other defaults', async () => {
+    axios.mockResolvedValue({ data: {} });
+    const config = {
+      auth: { type: 'apiKey', scheme: 'Bearer', credentialTemplate: '{{apiKey}}', encode: 'none' },
+      requestDefaults: { baseUrl: 'https://api.example.com' },
+      operations: {
+        getUserInfo: { method: 'GET', url: '/me' },
+        explicitGetBody: { method: 'GET', url: '/search', body: { q: '{{q}}' } },
+        deleteThing: { method: 'DELETE', url: '/things/1' },
+        postNoBody: { method: 'POST', url: '/things' }
+      }
+    };
+    const run = (opName: string) => performRequest({ config, opName, inputs: { apiKey: 'k', q: 'x' }, user: {} });
+
+    await run('getUserInfo');
+    expect(axios.mock.calls[0][0].data).toBeUndefined();
+    expect(axios.mock.calls[0][0].headers.Authorization).toBe('Bearer k');
+
+    await run('explicitGetBody');
+    expect(axios.mock.calls[1][0].data).toEqual({ q: 'x' });
+
+    await run('deleteThing');
+    expect(axios.mock.calls[2][0].data).toEqual({});
+
+    await run('postNoBody');
+    expect(axios.mock.calls[3][0].data).toEqual({});
+  });
+
   test('performRequest returns null for missing operations', async () => {
     await expect(performRequest({
       config: { operations: {} },
@@ -173,6 +201,46 @@ describe('proxy engine utilities', () => {
     expect(JSON.stringify(loggedContext)).not.toContain('+15551234567');
     expect(JSON.stringify(loggedContext)).not.toContain('secret-token');
     expect(JSON.stringify(loggedContext)).not.toContain('response body must not be logged here');
+  });
+
+  test('performRequest logs non-secret auth diagnostics for 401 responses', async () => {
+    const error: any = new Error('Request failed with status code 401');
+    error.code = 'ERR_BAD_REQUEST';
+    error.response = {
+      status: 401,
+      headers: { server: 'awselb/2.0', 'www-authenticate': 'Bearer', 'set-cookie': 'session=secret', 'x-other': 'ignored' },
+      data: { message: 'Unauthorized' }
+    };
+    axios.mockRejectedValue(error);
+    const token = 'super-secret-token ';
+
+    await expect(performRequest({
+      config: {
+        meta: { name: 'exampleProxy' },
+        auth: { type: 'apiKey', scheme: 'Bearer', credentialTemplate: '{{apiKey}}', encode: 'none' },
+        requestDefaults: { baseUrl: 'https://api.example.com' },
+        operations: { getUserInfo: { method: 'GET', url: '/me' } }
+      },
+      opName: 'getUserInfo',
+      inputs: { apiKey: token },
+      user: {},
+      proxyId: 'acct-connector'
+    })).rejects.toBe(error);
+
+    const logged = logger.error.mock.calls[0][1];
+    expect(logged.proxyId).toBe('acct-connector');
+    expect(logged.statusCode).toBe(401);
+    expect(logged.responseHeaders).toEqual({ server: 'awselb/2.0', 'www-authenticate': 'Bearer' });
+    expect(logged.responseBodySnippet).toBe('{"message":"Unauthorized"}');
+    expect(logged.sentCredential).toEqual({
+      headerLength: 'Bearer '.length + token.length,
+      credentialLength: token.length,
+      credentialSha256Prefix: expect.stringMatching(/^[0-9a-f]{8}$/),
+      hasOuterWhitespace: true,
+      hasNonPrintableAscii: false
+    });
+    expect(JSON.stringify(logged)).not.toContain('super-secret-token');
+    expect(JSON.stringify(logged)).not.toContain('session=secret');
   });
 
   test('performRequest logs timeout failures without request data', async () => {

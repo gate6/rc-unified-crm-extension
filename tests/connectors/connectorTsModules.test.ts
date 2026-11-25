@@ -119,7 +119,8 @@ describe('app connector TypeScript modules', () => {
             'refreshUserInfo',
             'unAuthorize',
             'updateCallLog',
-            'updateMessageLog'
+            'updateMessageLog',
+            'upsertCallDisposition'
         ]);
     });
 
@@ -141,7 +142,9 @@ describe('app connector TypeScript modules', () => {
             'unAuthorize',
             'updateCallLog',
             'updateMessageLog',
-            'upsertCallDisposition'
+            'upsertCallDisposition',
+            'validateApiKeyLogin',
+            'validateApiKeyUserSave'
         ]);
     });
 

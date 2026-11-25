@@ -40,7 +40,6 @@ cp(`${buildPath}/src/lambda.js`, `${deployPath}/lambda.js`);
 cp(`${buildPath}/src/index.js`, `${deployPath}/index.js`);
 cp(`${buildPath}/src/server.js`, `${deployPath}/server.js`);
 cp(`${buildPath}/src/dbAccessor.js`, `${deployPath}/dbAccessor.js`);
-cp(`${buildPath}/src/backfillCallLogAiNotes.js`, `${deployPath}/backfillCallLogAiNotes.js`);
 cp(`${buildPath}/src/releaseNotes.json`, `${deployPath}/releaseNotes.json`);
 mkdir(`${deployPath}/packages`);
 cp('-r', `${buildPath}/packages/core`, `${deployPath}/packages/core`);
@@ -52,11 +51,14 @@ cp('-r', `${buildPath}/src/support`, `${deployPath}/support`);
 async function run() {
     const installCmd = 'npm i --production';
     console.log(`run cmd: ${installCmd}`);
-    const installRes = await execAsync(installCmd).catch((e) => console.log(e));
+    const installRes = await execAsync(installCmd);
     console.log(installRes);
     echo('build done');
 }
 
-run();
+run().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+});
 
 export {};

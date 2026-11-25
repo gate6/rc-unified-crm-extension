@@ -47,12 +47,18 @@ Some companies have policies that restrict a user's ability to update notes once
 
 ## Taking notes during an active call
 
+Clicking **Log call** during a connected or held call opens the manual form using live call data without waiting for a completed call record. Final duration, recordings, and AI artifacts may still be unavailable. If all-at-once logging or automatic activity completion requires complete data, App Connect opens a temporary notes page instead and keeps the final-data requirement in place.
+
 While a call is active, click the "Notes" icon found in the lower right-hand corner of the dialer to open up a notes page into which you free type notes. When the call is complete, the notes will be saved locally, and when you log the call in the CRM the notes will transmitted to and saved in the CRM.
 
 <figure markdown>
   ![Logging calls](../img/transcription-notes-during-call.png)
   <figcaption>Users can take notes during a phone call that can later be logged into a CRM.</figcaption>
 </figure>
+
+## RingCX wrap-up (beta)
+
+Starting with beta 2.1.6, the RingCX wrap-up page can display the CRM call logging form directly. It prepares a create or edit form without navigating to the separate log page and shows an error if saving fails. When contact matching fails or extension-number logging is unavailable, the CRM section displays the reason instead of a form.
 
 ## Controlling what information gets logged
 
