@@ -14,6 +14,7 @@ const models = sequelize ? initModels(sequelize) : null;
 
 const licenseHelper = require('../shared/license');
 const apiLog = require('../shared/apiLogger');
+const ace = require('../shared/aceInsights');
 const { trackAnalytics } = require('../shared/analytics');
 
 const AZ_BASE_URL = "https://api.agencyzoom.com/v1/api";
@@ -102,7 +103,7 @@ function looksLikeFullNumber(value) {
 // ServiceTitan-style layout — header lines, a blank line, optional sections (each separated
 // by a blank line), a blank line, then the start/end time footer. Every optional/field entry
 // respects the matching user setting (defaulting on when the setting is absent).
-function composeCallLogNote({ user, logId, subject, direction, result, duration, callSessionId, rcUserName, assignedAgent = '', rcPhone, contactPhone, note, recording, transcript, aiNote, startTimeText, endTimeText }) {
+function composeCallLogNote({ user, logId, subject, direction, result, duration, callSessionId, rcUserName, assignedAgent = '', rcPhone, contactPhone, note, recording, transcript, aiNote, aceInsights, startTimeText, endTimeText }) {
   const headerLines = [];
   if (subject) headerLines.push(`Subject: ${subject}`);
   if (direction) headerLines.push(`Direction: ${direction}`);
@@ -121,6 +122,9 @@ function composeCallLogNote({ user, logId, subject, direction, result, duration,
   if (recording && (user.userSettings?.addCallLogRecording?.value ?? true)) sections.push(`Recording:\n${recording}`);
   if (transcript && (user.userSettings?.addCallLogTranscript?.value ?? true)) sections.push(`Transcript:\n${sanitizeNoteText(transcript)}`);
   if (aiNote && (user.userSettings?.addCallLogAiNote?.value ?? true)) sections.push(`AI Note:\n${sanitizeNoteText(aiNote)}`);
+  // ACE insights (server-side logging) as one marked block, so an update can lift it out intact.
+  const aceBlock = ace.buildAceBlock({ user, insights: aceInsights, clean: sanitizeNoteText });
+  if (aceBlock) sections.push(aceBlock);
 
   const footerLines = [];
   if (startTimeText && (user.userSettings?.addCallLogDateTime?.value ?? true)) footerLines.push(`Start Time: ${startTimeText}`);
@@ -643,27 +647,27 @@ async function createContact({ user, phoneNumber, newContactName }) {
 
 /* ---------------- CREATE CALL LOG ---------------- */
 
-// Name for the "Assigned Agent:" line when a log is made on behalf of an agent (server-side logging
-// / admin-assigned): the AgencyZoom staff member the admin mapped to that agent. Returns '' when the
-// log isn't assigned or the agent has no mapping. Never throws.
-async function getAssignedAgentName({ auth, additionalSubmission, hashedAccountId }) {
-  const crmUserId = await userMapping.getAssignedCrmUserId({ additionalSubmission, hashedAccountId });
-  if (!crmUserId) return '';
-  try {
-    const res = await agencyZoomApiClient.get(`${AZ_BASE_URL}/employees`, {
-      headers: { Authorization: `Bearer ${auth}`, Accept: 'application/json' },
-      _operation: 'getAssignedAgentName'
-    });
-    const employee = Array.isArray(res.data) ? res.data.find(e => String(e.id) === String(crmUserId)) : null;
-    const name = employee ? [employee.firstname, employee.lastname].filter(Boolean).join(' ').trim() : '';
-    if (name) return name;
-  } catch (error) {
-    console.warn('[AgencyZoom] Failed to read assigned agent name:', error.message);
-  }
-  return `AgencyZoom user ${crmUserId}`;
-}
-
-async function createCallLog({ user, contactInfo, callLog, note, aiNote, transcript, additionalSubmission, hashedAccountId }) {
+// Name for the "Assigned Agent:" line when a log is made on behalf of an agent (server-side logging
+// / admin-assigned): the AgencyZoom staff member the admin mapped to that agent. Returns '' when the
+// log isn't assigned or the agent has no mapping. Never throws.
+async function getAssignedAgentName({ auth, additionalSubmission, hashedAccountId }) {
+  const crmUserId = await userMapping.getAssignedCrmUserId({ additionalSubmission, hashedAccountId });
+  if (!crmUserId) return '';
+  try {
+    const res = await agencyZoomApiClient.get(`${AZ_BASE_URL}/employees`, {
+      headers: { Authorization: `Bearer ${auth}`, Accept: 'application/json' },
+      _operation: 'getAssignedAgentName'
+    });
+    const employee = Array.isArray(res.data) ? res.data.find(e => String(e.id) === String(crmUserId)) : null;
+    const name = employee ? [employee.firstname, employee.lastname].filter(Boolean).join(' ').trim() : '';
+    if (name) return name;
+  } catch (error) {
+    console.warn('[AgencyZoom] Failed to read assigned agent name:', error.message);
+  }
+  return `AgencyZoom user ${crmUserId}`;
+}
+
+async function createCallLog({ user, contactInfo, callLog, note, aiNote, transcript, additionalSubmission, hashedAccountId, ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink }) {
   const licenseError = await validateLicenseOrFail(user);
   if (licenseError) return licenseError;
 
@@ -713,6 +717,7 @@ async function createCallLog({ user, contactInfo, callLog, note, aiNote, transcr
     recording: callLog?.recording?.link,
     transcript,
     aiNote,
+    aceInsights: ace.pickAceInsights({ ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink }),
     startTimeText,
     endTimeText
   });
@@ -740,7 +745,7 @@ async function createCallLog({ user, contactInfo, callLog, note, aiNote, transcr
 
 /* ---------------- UPDATE CALL LOG ---------------- */
 
-async function updateCallLog({ user, existingCallLog, subject, startTime, duration, result, note, aiNote, transcript, recordingLink, composedLogDetails, existingCallLogDetails }) {
+async function updateCallLog({ user, existingCallLog, subject, startTime, duration, result, note, aiNote, transcript, recordingLink, composedLogDetails, existingCallLogDetails, ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink }) {
   const licenseError = await validateLicenseOrFail(user);
   if (licenseError) return licenseError;
 
@@ -780,7 +785,9 @@ async function updateCallLog({ user, existingCallLog, subject, startTime, durati
     oldBody = existingCallLogDetails?.body || existingCallLogDetails?.note || existingCallLogDetails?.fullBody || "";
   }
 
-  const normalized = (oldBody || "").replace(/\r\n/g, '\n');
+  // Take the ACE block out before parsing: its transcript lines ("Agent: ...") and labels
+  // ("ACE Transcript:") would otherwise be read back as this log's own fields.
+  const { text: normalized, insights: previousAce } = ace.extractAceInsights(oldBody || "");
 
   // Parse the previously-stored fields (terminate multi-line sections at the next "Header:" line).
   const oldSubject = normalized.match(/^\s*Subject:\s*(.*)$/m)?.[1]?.trim() || "";
@@ -847,6 +854,7 @@ async function updateCallLog({ user, existingCallLog, subject, startTime, durati
     recording: effRecording,
     transcript: effTranscript,
     aiNote: effAiNote,
+    aceInsights: ace.mergeAceInsights(previousAce, ace.pickAceInsights({ ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink })),
     startTimeText,
     endTimeText
   });

@@ -903,7 +903,7 @@ async function appendContactNumberIfNew({ hostname, authHeader, contactTable, co
     }
 }
 
-async function createCallLog({ user, contactInfo, authHeader, callLog, note, additionalSubmission, aiNote, transcript, hashedAccountId }) {
+async function createCallLog({ user, contactInfo, authHeader, callLog, note, additionalSubmission, aiNote, transcript, hashedAccountId, ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink }) {
     // ------------------------------------
     // ---TODO.4: Implement call logging---
     // ------------------------------------
@@ -934,6 +934,7 @@ async function createCallLog({ user, contactInfo, authHeader, callLog, note, add
     if (!!callLog.recording?.link && (user.userSettings?.addCallLogRecording?.value ?? true)) { body = upsertCallRecording({ body, recordingLink: callLog.recording.link }); }
     if (!!aiNote && (user.userSettings?.addCallLogAiNote?.value ?? true)) { body = upsertAiNote({ body, aiNote }); }
     if (!!transcript && (user.userSettings?.addCallLogTranscript?.value ?? true)) { body = upsertTranscript({ body, transcript }); }
+    body = applyAceInsights({ body, user, ringSenseSummary, ringSenseBulletedSummary, ringSenseAIScore, ringSenseTranscript, ringSenseLink });
 
     const userInfo = await getHostname(user.dataValues.hostname);
 
@@ -1298,6 +1299,56 @@ function upsertTranscript({ body, transcript }) {
     return body;
 }
 
+// ACE (AI Conversation Expert, formerly RingSense) insights. They only arrive through server-side
+// logging, as an update after RingCentral has processed the recording, so they are written into the
+// same work note as the rest of the log and must survive every later rebuild of that note.
+//
+// These are local rather than core's upsertRingSense* helpers: core's plain-text bulleted summary
+// matches only the first line after its label, so a second update leaves the old bullets behind.
+// The labels are chosen so none of them contains another section's label ("- ACE Transcript:" vs
+// "- Transcript:", "- ACE Summary:" vs "- ACE Bulleted Summary:").
+function upsertAceBlock({ body, label, value }) {
+    if (!value) {
+        return body;
+    }
+    // Same clean-up as the AI Note: drop markdown bold markers and trailing blank lines.
+    const cleared = String(value).replace(/\*+/g, '').replace(/\n+$/, '');
+    const blockRegex = RegExp(`- ${label}:([\\s\\S]*?)--- END`);
+    if (blockRegex.test(body)) {
+        // A function replacement, so `$` sequences in the ACE text are kept literally.
+        body = body.replace(blockRegex, () => `- ${label}:\n${cleared}\n\n--- END`);
+    } else {
+        body += `\n- ${label}:\n${cleared}\n\n--- END\n`;
+    }
+    return body;
+}
+
+function upsertAceLine({ body, label, value }) {
+    if (value == null || value === '') {
+        return body;
+    }
+    const line = `- ${label}: ${String(value).trim()}\n`;
+    const lineRegex = RegExp(`- ${label}: (.+?)\\n`);
+    if (lineRegex.test(body)) {
+        body = body.replace(lineRegex, () => line);
+    } else {
+        body += `\n${line}`;
+    }
+    return body;
+}
+
+// Applies every ACE field the user's settings allow. Each setting defaults to on, matching core's
+// call log composer.
+function applyAceInsights({ body, user, ringSenseSummary, ringSenseBulletedSummary, ringSenseAIScore, ringSenseTranscript, ringSenseLink }) {
+    const settings = user?.userSettings;
+    if (settings?.addCallLogRingSenseRecordingSummary?.value ?? true) { body = upsertAceBlock({ body, label: 'ACE Summary', value: ringSenseSummary }); }
+    if (settings?.addCallLogRingSenseRecordingBulletedSummary?.value ?? true) { body = upsertAceBlock({ body, label: 'ACE Bulleted Summary', value: ringSenseBulletedSummary }); }
+    if (settings?.addCallLogRingSenseRecordingAIScore?.value ?? true) { body = upsertAceLine({ body, label: 'ACE AI Score', value: ringSenseAIScore }); }
+    if (settings?.addCallLogRingSenseRecordingTranscript?.value ?? true) { body = upsertAceBlock({ body, label: 'ACE Transcript', value: ringSenseTranscript }); }
+    if (settings?.addCallLogRingSenseRecordingLink?.value ?? true) { body = upsertAceLine({ body, label: 'ACE Link', value: ringSenseLink }); }
+    return body;
+}
+
 async function getCallLog({ user, callLogId, authHeader }) {
     // -----------------------------------------
     // ---TODO.5: Implement call log fetching---
@@ -1344,7 +1395,7 @@ async function getCallLog({ user, callLogId, authHeader }) {
     }
 }
 
-async function updateCallLog({ user, existingCallLog, authHeader, recordingLink, recordingDownloadLink, subject, note, startTime, duration, result, aiNote, transcript, additionalSubmission }) {
+async function updateCallLog({ user, existingCallLog, authHeader, recordingLink, recordingDownloadLink, subject, note, startTime, duration, result, aiNote, transcript, additionalSubmission, ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink }) {
     // ---------------------------------------
     // ---TODO.6: Implement call log update---
     // ---------------------------------------
@@ -1398,14 +1449,22 @@ async function updateCallLog({ user, existingCallLog, authHeader, recordingLink,
     if (!!recordingLink && (user.userSettings?.addCallLogRecording?.value ?? true)) { logBody = upsertCallRecording({ body: logBody, recordingLink: decodeURIComponent(recordingLink) }); }
     if (!!aiNote && (user.userSettings?.addCallLogAiNote?.value ?? true)) { logBody = upsertAiNote({ body: logBody, aiNote }); }
     if (!!transcript && (user.userSettings?.addCallLogTranscript?.value ?? true)) { logBody = upsertTranscript({ body: logBody, transcript }); }
+    logBody = applyAceInsights({ body: logBody, user, ringSenseSummary, ringSenseBulletedSummary, ringSenseAIScore, ringSenseTranscript, ringSenseLink });
 
     patchBody = {
         short_description: subjectToUse,
         work_notes: logBody
     }
 
-    patchBody.u_call_duration = formatDuration(duration);
-    patchBody.u_call_result = result;
+    // Only touch the call fields when the update carries them. Server-side logging sends ACE
+    // insights as a separate update with no duration or result, and formatDuration(undefined)
+    // would overwrite the stored duration with "NaN".
+    if (duration != null && duration !== '') {
+        patchBody.u_call_duration = formatDuration(duration);
+    }
+    if (result) {
+        patchBody.u_call_result = result;
+    }
 
     const patchLog = await serviceNowApiClient.patch(
         `https://${hostname}/api/now/table/interaction/${existingLogId}`,
