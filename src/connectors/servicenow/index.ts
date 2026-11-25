@@ -23,6 +23,14 @@ const crypto = require('crypto');
 const apiLog = require('../shared/apiLogger');
 const { trackAnalytics } = require('../shared/analytics');
 const phoneWriteback = require('../shared/phoneWriteback');
+const userMapping = require('../shared/userMapping');
+const caseLink = require('../servicenow-core/caseLink');
+const { isCaseLinkingEnabledForCompany } = require('../servicenow-core/companySettings');
+const { runMigrations } = require('../servicenow-models/migrations');
+
+// Bring the ServiceNow database schema up to date on every start (adds missing columns only;
+// never throws, and is retried on first use if the database isn't reachable yet).
+runMigrations(sequelize);
 const serviceNowApiClient = axios.create();
 
 function stringifyForLog(value, maxLength = 1200) {
@@ -425,6 +433,52 @@ async function getUserInfo({ authHeader, hostname, query, platform }) {
             successful: false,
             returnMessage: { messageType: 'warning', message: 'Failed to get user info.', ttl: 3000 }
         };
+    }
+}
+
+const USER_LIST_PAGE_SIZE = 1000;
+// Safety cap so a misbehaving instance can't loop forever (50 pages = 50,000 users).
+const USER_LIST_MAX_PAGES = 50;
+
+// Admin "User mapping": the active ServiceNow users (sys_user), matched by core to RingCentral
+// extensions by email or name. Core stores the result in adminConfigs.userMappings.
+// Pages through all users. When the company looks up callers in sys_user (contactTable = 'user'),
+// that table also holds every caller, so only agents (users with the itil role) are listed.
+async function getUserList({ user, authHeader }) {
+    apiLog.logStart('ServiceNow', 'getUserList', {});
+    let agentsOnly = false;
+    try {
+        const companyData = await findCompany({ rcAccountId: user.rcAccountId, hostname: user.hostname });
+        agentsOnly = companyData?.contactTable?.trim().toLowerCase() == 'user';
+    } catch (error) {
+        console.warn('[ServiceNow] getUserList could not read company settings:', error.message);
+    }
+    // Sorting by sys_id after name keeps paging stable when two users share a name.
+    const query = agentsOnly ? 'active=true^roles=itil^ORDERBYname^ORDERBYsys_id' : 'active=true^ORDERBYname^ORDERBYsys_id';
+    const baseUrl = `https://${user.hostname}/api/now/table/sys_user?sysparm_query=${query}&sysparm_fields=sys_id,name,first_name,last_name,user_name,email&sysparm_limit=${USER_LIST_PAGE_SIZE}`;
+    try {
+        const users = [];
+        for (let page = 0; page < USER_LIST_MAX_PAGES; page++) {
+            const response = await serviceNowApiClient.get(
+                `${baseUrl}&sysparm_offset=${page * USER_LIST_PAGE_SIZE}`,
+                { headers: { Authorization: authHeader }, _operation: 'getUserList' }
+            );
+            const pageUsers = response.data?.result || [];
+            users.push(...pageUsers);
+            if (pageUsers.length < USER_LIST_PAGE_SIZE) break;
+        }
+        const userList = users.map(u => ({
+            id: u.sys_id,
+            // Some accounts (integration/system users) have no display name; fall back to the
+            // login name or email so the mapping row is never blank.
+            name: u.name || [u.first_name, u.last_name].filter(Boolean).join(' ') || u.user_name || u.email || u.sys_id,
+            email: u.email || ''
+        }));
+        apiLog.logSuccess('ServiceNow', 'getUserList', { count: userList.length, agentsOnly, apiEndpoint: baseUrl });
+        return userList;
+    } catch (error) {
+        console.error('[ServiceNow] Failed to fetch user list:', error?.response?.data || error.message);
+        throw userMapping.userListError('ServiceNow', error);
     }
 }
 
@@ -849,7 +903,7 @@ async function appendContactNumberIfNew({ hostname, authHeader, contactTable, co
     }
 }
 
-async function createCallLog({ user, contactInfo, authHeader, callLog, note, additionalSubmission, aiNote, transcript, ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink }) {
+async function createCallLog({ user, contactInfo, authHeader, callLog, note, additionalSubmission, aiNote, transcript, hashedAccountId, ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink }) {
     // ------------------------------------
     // ---TODO.4: Implement call logging---
     // ------------------------------------
@@ -972,7 +1026,10 @@ async function createCallLog({ user, contactInfo, authHeader, callLog, note, add
     postBody.u_call_duration = formatDuration(callLog.duration);
     postBody.u_call_result = callLog.result;
 
-    postBody.assigned_to = caller_id.data.result.id;
+    // Logged on behalf of an agent (server-side logging / admin-assigned): use the CRM user the
+    // admin mapped to that agent. Otherwise the connected user owns the interaction.
+    const assignedCrmUserId = await userMapping.getAssignedCrmUserId({ additionalSubmission, hashedAccountId });
+    postBody.assigned_to = assignedCrmUserId || caller_id.data.result.id;
 
     console.log("additionalSubmission", additionalSubmission)
 
@@ -983,6 +1040,9 @@ async function createCallLog({ user, contactInfo, authHeader, callLog, note, add
     }
 
     postBody.opened_for = contactInfo.id;
+    // Without this ServiceNow defaults every interaction to Inbound, outbound calls included.
+    const callDirection = toInteractionDirection(callLog?.direction);
+    if (callDirection) postBody.direction = callDirection;
 
     if (additionalSubmission?.type) {
         const returnedType = await findTypeValueById(hostname, authHeader, additionalSubmission.type);
@@ -997,12 +1057,13 @@ async function createCallLog({ user, contactInfo, authHeader, callLog, note, add
         }
     );
 
+    let recordingAttached = false;
     if (callLog?.recording?.downloadUrl) {
         const timestamp = moment().format("DD-MM-YYYY_HH_MM_SS");
         const fileName = `downloaded_audio_${timestamp}`;
         const s3Key = `${fileName}.mp3`;
         const s3Url = await downloadAudioFile(callLog?.recording?.downloadUrl, process.env.S3_BUCKET, s3Key);
-        await uploadToServiceNow(s3Url, hostname, authHeader, addLogRes?.data?.result?.sys_id, fileName);
+        recordingAttached = (await uploadToServiceNow(s3Url, hostname, authHeader, addLogRes?.data?.result?.sys_id, fileName)) === true;
     }
 
     //----------------------------------------------------------------------------
@@ -1014,12 +1075,33 @@ async function createCallLog({ user, contactInfo, authHeader, callLog, note, add
     const receivedNumber = phoneWriteback.resolveCounterpartyNumber({ callLog });
     await appendContactNumberIfNew({ hostname, authHeader, contactTable, contactInfo, receivedNumber, logPrefix: '[ServiceNow] createCallLog:' });
 
-    apiLog.logSuccess('ServiceNow', 'createCallLog', { logId: addLogRes.data.result.sys_id, contactId: contactInfo?.id, apiEndpoint: `https://${hostname}/api/now/table/interaction` });
+    // Link the call to the contact's Customer Service case (agreed rules in caseLink.ts), only for
+    // companies with caseLinking turned on. Never fails the log: without a matching case the call
+    // stays on the contact as before.
+    // When the call was logged on behalf of an agent who has no user mapping, the handling agent
+    // is unknown (assigned_to fell back to the connected admin), so skip the "assigned to agent" rule.
+    const handlingAgentKnown = !additionalSubmission?.isAssignedToUser || !!assignedCrmUserId;
+    const linkedCase = await caseLink.linkCallToCase({
+        enabled: await isCaseLinkingEnabledForCompany({ sequelize, companyId: companyData?.id }),
+        client: serviceNowApiClient,
+        hostname,
+        authHeader,
+        interactionSysId: addLogRes.data.result.sys_id,
+        interactionNumber: addLogRes.data.result.number,
+        contactId: contactInfo?.id,
+        agentId: handlingAgentKnown ? postBody.assigned_to : null,
+        agentName: effectiveRcUserName,
+        callLog,
+        includeRecording: user.userSettings?.addCallLogRecording?.value ?? true,
+        recordingAttached
+    });
+
+    apiLog.logSuccess('ServiceNow', 'createCallLog', { logId: addLogRes.data.result.sys_id, contactId: contactInfo?.id, caseNumber: linkedCase?.caseNumber, apiEndpoint: `https://${hostname}/api/now/table/interaction` });
     await trackAnalytics({ user, crm: 'ServiceNow', event: 'callLogCreated' });
     return {
         logId: addLogRes.data.result.sys_id,
         returnMessage: {
-            message: 'Call log added.',
+            message: linkedCase?.caseNumber ? `Call log added and linked to case ${linkedCase.caseNumber}.` : 'Call log added.',
             messageType: 'success',
             ttl: 3000
         }
@@ -1057,6 +1139,12 @@ async function upsertCallDisposition({ user, existingCallLog, authHeader, dispos
         logId: existingLogId,
         returnMessage: { message: 'Disposition updated.', messageType: 'success', ttl: 2000 }
     };
+}
+
+// RingCentral sends 'Inbound' / 'Outbound'; the interaction's Direction choices are lowercase.
+function toInteractionDirection(direction) {
+    const value = String(direction || '').trim().toLowerCase();
+    return value === 'inbound' || value === 'outbound' ? value : null;
 }
 
 function upsertCallAgentNote({ body, note }) {
@@ -1286,8 +1374,7 @@ async function getCallLog({ user, callLogId, authHeader }) {
             headers: { Authorization: authHeader }, _operation: 'getCallLog'
         });
 
-    const latestNote = journalRes.data.result
-        .sort((a, b) => new Date(b.sys_created_on) - new Date(a.sys_created_on))[0]?.value || '';
+    const latestNote = latestCallLogNote(journalRes.data.result);
     const agentNoteMatch = latestNote.match(/- Agent note:\s*([\s\S]*?)(?=\n- |$)/i);
     const agentNote = agentNoteMatch ? agentNoteMatch[1].trim() : '';
 
@@ -1335,8 +1422,7 @@ async function updateCallLog({ user, existingCallLog, authHeader, recordingLink,
         `https://${hostname}/api/now/table/sys_journal_field?sysparm_query=element_id=${existingLogId}^element=work_notes&sysparm_fields=value,sys_created_on`,
         { headers: { Authorization: authHeader }, _operation: 'updateCallLog' }
     );
-    const originalNote = journalRes.data.result
-        .sort((a, b) => new Date(b.sys_created_on) - new Date(a.sys_created_on))[0]?.value || '';
+    const originalNote = latestCallLogNote(journalRes.data.result);
     const originalSubject = getLogRes?.data?.result?.short_description || '';
     let patchBody = {};
 
@@ -1388,6 +1474,34 @@ async function updateCallLog({ user, existingCallLog, authHeader, recordingLink,
         }
     );
 
+    // Auto-log creates the call log while the call is still going; the final duration/result and
+    // the recording come in later updates. Post what changed on the linked case too, so the case
+    // history matches the interaction. Only when it changed: repeated updates send the same values.
+    const decodedRecordingLink = recordingLink ? decodeURIComponent(recordingLink) : '';
+    // The create note keeps the link as RingCentral sent it (media=https%3A%2F%2F...), the update
+    // gets it decoded, so check both forms before calling it new.
+    const recordingAlreadyLogged = !!decodedRecordingLink && (originalNote.includes(decodedRecordingLink) || originalNote.includes(recordingLink));
+    const newRecordingLink = decodedRecordingLink && (user.userSettings?.addCallLogRecording?.value ?? true) && !recordingAlreadyLogged
+        ? decodedRecordingLink : '';
+    const lineOf = (body, label) => body.match(new RegExp(`- ${label}: (.+?)\\n`))?.[1]?.trim() || '';
+    const durationChanged = !!originalNote && lineOf(logBody, 'Duration') !== lineOf(originalNote, 'Duration');
+    const resultChanged = !!originalNote && lineOf(logBody, 'Result') !== lineOf(originalNote, 'Result');
+    if (newRecordingLink || durationChanged || resultChanged) {
+        // A failed company lookup must not fail the update; it just means no case note.
+        const updateCompany = await findCompany({ rcAccountId: user.rcAccountId, hostname }).catch(() => null);
+        await caseLink.addCallUpdateToLinkedCases({
+            enabled: await isCaseLinkingEnabledForCompany({ sequelize, companyId: updateCompany?.id }),
+            client: serviceNowApiClient,
+            hostname,
+            authHeader,
+            interactionSysId: existingLogId,
+            interactionNumber: getLogRes?.data?.result?.number,
+            recordingLink: newRecordingLink,
+            duration: (durationChanged || resultChanged) ? duration : undefined,
+            result: (durationChanged || resultChanged) ? result : undefined
+        });
+    }
+
     if (recordingDownloadLink) {
         console.log("Downloading Recorded File...");
         const timestamp = moment().format("DD-MM-YYYY_HH_MM_SS");
@@ -1420,7 +1534,7 @@ async function updateCallLog({ user, existingCallLog, authHeader, recordingLink,
     };
 }
 
-async function createMessageLog({ user, contactInfo, authHeader, message, additionalSubmission, recordingLink, faxDocLink }) { // contactNumber is now ContactInfo.phoneNumber
+async function createMessageLog({ user, contactInfo, authHeader, message, additionalSubmission, recordingLink, faxDocLink, hashedAccountId }) { // contactNumber is now ContactInfo.phoneNumber
     // ---------------------------------------
     // ---TODO.7: Implement message logging---
     // ---------------------------------------
@@ -1469,9 +1583,12 @@ async function createMessageLog({ user, contactInfo, authHeader, message, additi
     const postBody = {
         short_description: `[${messageType}] ${message.direction} ${messageType} - ${contactInfo.name}`,
         work_notes: workNotes,
-        assigned_to: caller_id.data.result.id,
+        // Mapped CRM user when logged on behalf of an agent; otherwise the connected user.
+        assigned_to: (await userMapping.getAssignedCrmUserId({ additionalSubmission, hashedAccountId })) || caller_id.data.result.id,
         opened_for: contactInfo.id
     };
+    const messageDirection = toInteractionDirection(message?.direction);
+    if (messageDirection) postBody.direction = messageDirection;
 
     if (message?.startTime) {
         postBody.opened_at = message.startTime;
@@ -1801,10 +1918,20 @@ async function uploadToServiceNow(s3Url, hostname, accessToken, sys_id, fileName
 
         await s3Helper.deleteObject(s3Key, "audio");
         console.log("File deleted from S3:", s3Key);
+        return true;
 
     } catch (error) {
         console.log("Error uploading file:", error.response ? error.response.data : error.message);
+        return false;
     }
+}
+
+// Latest call-log note on an interaction. Skips the case-link notes caseLink.ts may add there, so
+// the call-log body is never rebuilt from one of them.
+function latestCallLogNote(journalEntries) {
+    return (journalEntries || [])
+        .filter(entry => !caseLink.isCaseLinkNote(entry?.value))
+        .sort((a, b) => new Date(b.sys_created_on) - new Date(a.sys_created_on))[0]?.value || '';
 }
 
 exports.getAuthType = getAuthType;
@@ -1812,6 +1939,7 @@ exports.getBasicAuth = getBasicAuth;
 exports.getOauthInfo = getOauthInfo;
 exports.checkAndRefreshAccessToken = checkAndRefreshAccessToken;
 exports.getUserInfo = getUserInfo;
+exports.getUserList = getUserList;
 exports.createCallLog = createCallLog;
 exports.updateCallLog = updateCallLog;
 exports.getCallLog = getCallLog;
