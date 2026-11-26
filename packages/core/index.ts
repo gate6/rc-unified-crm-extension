@@ -25,6 +25,7 @@ import type {
     ManagedAuthOptionsResponse,
     ManagedAuthUpdateRequest,
     ManagedOAuthStateResponse,
+    MessageLogMatchResponse,
     MessageLogResponse,
     PluginMutationResponse,
     PluginRegisterRequest,
@@ -44,6 +45,7 @@ import {
     AppointmentRangeSchema,
     AppointmentRecordResponseSchema,
     AppointmentStatusRequestSchema,
+    MessageLogMatchRequestSchema,
 } from './contracts';
 
 const express = /** @type {any} */ (require('express'));
@@ -72,19 +74,22 @@ const dispositionCore = /** @type {any} */ (require('./handlers/disposition'));
 const mock = /** @type {any} */ (require('./connector/mock'));
 const proxyConnector = /** @type {any} */ (require('./connector/proxy'));
 const releaseNotes = require('./releaseNotes.json');
+const { pluginErrorCode } = require('./lib/pluginAnalytics');
 const analytics = /** @type {any} */ (require('./lib/analytics'));
 const util = /** @type {any} */ (require('./lib/util'));
 const connectorRegistry = /** @type {any} */ (require('./connector/registry'));
 const calldown = /** @type {any} */ (require('./handlers/calldown'));
 const mcpHandler = /** @type {any} */ (require('./mcp/mcpHandler'));
 const logger = /** @type {any} */ (require('./lib/logger'));
+const { CRM_ERROR_CODE } = require('./lib/constants');
 const { DebugTracer } = /** @type {any} */ (require('./lib/debugTracer'));
 const s3ErrorLogReport = /** @type {any} */ (require('./lib/s3ErrorLogReport'));
 const pluginCore = /** @type {any} */ (require('./handlers/plugin'));
 const { sequelize } = /** @type {any} */ (require('./models/sequelize'));
 const { runCallLogsSchemaMigration } = /** @type {any} */ (require('./lib/migrateCallLogsSchema'));
+const { migrateMessageLogsSchema } = /** @type {any} */ (require('./lib/migrateMessageLogsSchema'));
 const { handleDatabaseError } = /** @type {any} */ (require('./lib/errorHandler'));
-const { updateAuthSession } = /** @type {any} */ (require('./lib/authSession'));
+const { claimAuthSession, updateAuthSession } = require('./lib/authSession');
 const managedAuthCore = /** @type {any} */ (require('./handlers/managedAuth'));
 const managedOAuthCore = /** @type {any} */ (require('./handlers/managedOAuth'));
 const accountDataCore = /** @type {any} */ (require('./handlers/accountData'));
@@ -131,6 +136,7 @@ async function initDB() {
         await LlmSessionModel.sync();
         await CallLogModel.sync();
         await MessageLogModel.sync();
+        await migrateMessageLogsSchema(sequelize);
         await AdminConfigModel.sync();
         await CacheModel.sync();
         await CallDownListModel.sync();
@@ -141,6 +147,8 @@ async function initDB() {
 function getAnalyticsVariablesInReqHeaders({ headers }) {
     const hashedExtensionId = headers['rc-extension-id'];
     const hashedAccountId = headers['rc-account-id'];
+    const rcAccountIdRaw = headers['rc-analytics-account-id'];
+    const rcExtensionIdRaw = headers['rc-analytics-extension-id'];
     const ip = headers['x-forwarded-for']?.split(',')?.find(i => !i.startsWith('10.'));
     const userAgent = headers['user-agent'];
     const author = headers['developer-author-name'];
@@ -148,6 +156,8 @@ function getAnalyticsVariablesInReqHeaders({ headers }) {
     return {
         hashedAccountId,
         hashedExtensionId,
+        rcAccountIdRaw,
+        rcExtensionIdRaw,
         ip,
         userAgent,
         author,
@@ -188,7 +198,7 @@ function wrapDebugResponse(tracer: any, payload: any) {
     return payload;
 }
 
-const CRM_SESSION_REVOKED_ERROR_CODE = 'CRM_SESSION_REVOKED';
+const CRM_SESSION_REVOKED_ERROR_CODE = CRM_ERROR_CODE.SESSION_REVOKED;
 
 function sendCrmSessionRevokeResponse(res: any, tracer: any, payload: Record<string, unknown>) {
     return res.status(401).send(wrapDebugResponse(tracer, {
@@ -373,6 +383,7 @@ function createCoreRouter() {
                     unAuthorize: !!platformModule.unAuthorize,
                     upsertCallDisposition: !!platformModule.upsertCallDisposition,
                     findContactWithName: !!platformModule.findContactWithName,
+                    getContactWidget: !!platformModule.getContactWidget,
                     getUserList: !!platformModule.getUserList,
                     getManagedAuthOptions: !!platformModule.getManagedAuthOptions,
                     getLicenseStatus: !!platformModule.getLicenseStatus,
@@ -400,7 +411,7 @@ function createCoreRouter() {
         let platformName = null;
         let success = false;
         let extraData: any = {};
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -446,6 +457,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -466,7 +479,7 @@ function createCoreRouter() {
         let validationPass = false;
         let reason = '';
         let statusCode = 200;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -506,6 +519,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -594,7 +609,7 @@ function createCoreRouter() {
         const tracer = req.headers['is-debug'] === 'true' ? DebugTracer.fromRequest(req) : null;
         tracer?.trace('setAdminSettings:start', { body: req.body });
         let success = false;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const { isValidated, rcAccountId } = await adminCore.validateAdminRole({ rcAccessToken: getRcAccessTokenFromRequest(req) });
             const hashedRcAccountId = util.getHashValue(rcAccountId, process.env.HASH_KEY);
@@ -622,6 +637,8 @@ function createCoreRouter() {
             interfaceName: 'setAdminSettings',
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -636,7 +653,7 @@ function createCoreRouter() {
         tracer?.trace('getAdminSettings:start', { query: req.query });
         let platformName = null;
         let success = false;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -687,6 +704,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -749,11 +768,11 @@ function createCoreRouter() {
                 res.status(400).send(wrapDebugResponse(tracer, 'Missing managed auth field'));
                 return;
             }
-            const { isValidated, rcAccountId } = await adminCore.validateAdminRole({
+            const { rcAccountId } = await adminCore.validateRcUserToken({
                 rcAccessToken: getRcAccessTokenFromRequest(req),
             });
-            if (!isValidated) {
-                res.status(403).send(wrapDebugResponse(tracer, 'Admin validation failed'));
+            if (!rcAccountId) {
+                res.status(403).send(wrapDebugResponse(tracer, 'RingCentral user validation failed'));
                 return;
             }
             const options: ManagedAuthOptionsResponse = await managedAuthCore.getManagedAuthOptions({
@@ -904,7 +923,7 @@ function createCoreRouter() {
         tracer?.trace('getUserMapping:start', { query: req.query });
         let platformName = null;
         let success = false;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -953,6 +972,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -967,7 +988,7 @@ function createCoreRouter() {
         tracer?.trace('reinitializeUserMapping:start', { body: req.body });
         let platformName = null;
         let success = false;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -1016,6 +1037,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -1036,7 +1059,7 @@ function createCoreRouter() {
             res.status(400).send(wrapDebugResponse(tracer, 'Please go to Settings and authorize CRM platform'));
             return;
         }
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const unAuthData = jwt.decodeJwt(jwtToken);
             if (!unAuthData?.id) {
@@ -1067,6 +1090,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -1092,7 +1117,7 @@ function createCoreRouter() {
             res.status(400).send(wrapDebugResponse(tracer, 'Missing additionalFieldValues'));
             return;
         }
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const unAuthData = jwt.decodeJwt(jwtToken);
             if (!unAuthData?.id) {
@@ -1124,6 +1149,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -1160,7 +1187,7 @@ function createCoreRouter() {
         tracer?.trace('refreshUserInfo:start', { body: req.body });
         let platformName = null;
         let success = false;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -1190,6 +1217,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -1204,7 +1233,7 @@ function createCoreRouter() {
         tracer?.trace('getUserSettings:start', { query: req.query });
         let platformName = null;
         let success = false;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -1249,6 +1278,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -1266,7 +1297,7 @@ function createCoreRouter() {
         tracer?.trace('setUserSettings:start', { body: req.body });
         let platformName = null;
         let success = false;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -1306,6 +1337,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -1343,11 +1376,11 @@ function createCoreRouter() {
     router.get('/oauth-callback', async function (req, res) {
         const requestStartTime = new Date().getTime();
         const tracer = req.headers['is-debug'] === 'true' ? DebugTracer.fromRequest(req) : null;
-        tracer?.trace('oauth-callback:start', { query: req.query });
+        tracer?.trace('oauth-callback:start', { hasCallbackUri: !!req.query.callbackUri });
         let platformName = null;
         let success = false;
-        let sessionId = null;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        let claimedSessionId: string | undefined;
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             if (!req.query?.callbackUri || req.query.callbackUri === 'undefined') {
                 // case: from mcp
@@ -1369,7 +1402,7 @@ function createCoreRouter() {
                 platformName = req.query.callbackUri?.split('platform=')[1] ?? state.split('platform=')[1];
             }
             // Extract mcp auth sessionId if present
-            sessionId = stateParams?.get('sessionId');
+            const sessionId = stateParams?.get('sessionId');
             const isFromMCP = !!sessionId;
             const hostname = req.query.hostname ?? stateParams.get('hostname');
             const tokenUrl = req.query.tokenUrl;
@@ -1377,6 +1410,41 @@ function createCoreRouter() {
                 tracer?.trace('oauth-callback:missingPlatformName', {});
                 res.status(400).send(wrapDebugResponse(tracer, 'Missing platform name'));
                 return;
+            }
+            let verifiedRcAccountId: string | undefined;
+            let verifiedRcExtensionId: string | undefined;
+            if (sessionId) {
+                const session = await claimAuthSession(sessionId, platformName, {
+                    rcAccountId: req.query.rcAccountId,
+                    rcExtensionId: req.query.rcExtensionId
+                });
+                if (!session) {
+                    res.status(403).send(wrapDebugResponse(tracer, 'Invalid or expired OAuth session'));
+                    return;
+                }
+                claimedSessionId = sessionId;
+                verifiedRcAccountId = session.rcAccountId;
+                verifiedRcExtensionId = session.rcExtensionId;
+            } else {
+                const rcAccessToken = normalizeTokenValue(req.get('X-RC-Access-Token'));
+                if (rcAccessToken) {
+                    try {
+                        const identity = await adminCore.validateRcUserToken({ rcAccessToken });
+                        if (!identity.rcAccountId || !identity.rcExtensionId) {
+                            throw new Error('RingCentral identity is incomplete');
+                        }
+                        verifiedRcAccountId = identity.rcAccountId;
+                        verifiedRcExtensionId = identity.rcExtensionId;
+                    } catch {
+                        res.status(401).send(wrapDebugResponse(tracer, 'Invalid RingCentral access token'));
+                        return;
+                    }
+                    if ((req.query.rcAccountId !== undefined && req.query.rcAccountId !== verifiedRcAccountId)
+                        || (req.query.rcExtensionId !== undefined && req.query.rcExtensionId !== verifiedRcExtensionId)) {
+                        res.status(403).send(wrapDebugResponse(tracer, 'RingCentral account or extension does not match'));
+                        return;
+                    }
+                }
             }
             const hasAuthCodeInCallbackUri = req.query.callbackUri.includes('code=');
             if (!hasAuthCodeInCallbackUri) {
@@ -1387,9 +1455,11 @@ function createCoreRouter() {
                 platform: platformName,
                 hostname,
                 tokenUrl,
-                query: req.query,
+                query: { ...req.query, rcAccountId: verifiedRcAccountId, rcExtensionId: verifiedRcExtensionId },
                 proxyId: req.query.proxyId,
-                hashedRcExtensionId: hashedExtensionId,
+                verifiedRcAccountId,
+                hashedRcExtensionId: !isFromMCP && verifiedRcExtensionId
+                    ? util.getHashValue(verifiedRcExtensionId, process.env.HASH_KEY) : undefined,
                 isFromMCP
             });
             if (userInfo) {
@@ -1398,8 +1468,8 @@ function createCoreRouter() {
                     platform: platformName
                 });
                 // Store in session if sessionId exists (MCP flow)
-                if (isFromMCP) {
-                    await updateAuthSession(sessionId, {
+                if (claimedSessionId) {
+                    await updateAuthSession(claimedSessionId, {
                         status: 'completed',
                         jwtToken,
                         userInfo: {
@@ -1411,7 +1481,7 @@ function createCoreRouter() {
                     success = true;
                 }
                 else {
-                    res.status(200).send(wrapDebugResponse(tracer, {
+                    res.status(200).json(wrapDebugResponse(tracer, {
                         successful: true,
                         jwtToken,
                         name: userInfo.name,
@@ -1425,18 +1495,20 @@ function createCoreRouter() {
                     successful: false,
                     returnMessage
                 }));
-                await updateAuthSession(sessionId, {
-                    status: 'failed',
-                    errorMessage: returnMessage?.message || 'Authentication failed'
-                });
+                if (claimedSessionId) {
+                    await updateAuthSession(claimedSessionId, {
+                        status: 'failed',
+                        errorMessage: returnMessage?.message || 'Authentication failed'
+                    });
+                }
             }
         }
         catch (e) {
             logger.error('OAuth callback failed', { platform: platformName, stack: e.stack });
             tracer?.traceError('oauth-callback:error', e, { platform: platformName });
             res.status(400).send(wrapDebugResponse(tracer, { error: getErrorResponse(e) }));
-            if (sessionId) {
-                await updateAuthSession(sessionId, {
+            if (claimedSessionId) {
+                await updateAuthSession(claimedSessionId, {
                     status: 'failed',
                     errorMessage: getErrorResponse(e).toString()
                 });
@@ -1451,6 +1523,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -1475,7 +1549,7 @@ function createCoreRouter() {
         });
         let platformName = null;
         let success = false;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const platform = req.body.platform;
             platformName = platform;
@@ -1494,15 +1568,10 @@ function createCoreRouter() {
             }
             let rcAccountId = null;
             let rcExtensionId = null;
-            let canPersistManagedAuth = false;
             if (rcAccessToken) {
                 const rcUserTokenResult = await adminCore.validateRcUserToken({ rcAccessToken });
                 rcAccountId = rcUserTokenResult.rcAccountId;
                 rcExtensionId = rcUserTokenResult.rcExtensionId;
-                if (additionalInfo && typeof additionalInfo === 'object' && Object.keys(additionalInfo).length > 0) {
-                    const adminValidation = await adminCore.validateAdminRole({ rcAccessToken });
-                    canPersistManagedAuth = !!adminValidation?.isValidated;
-                }
             }
             const { userInfo, returnMessage } = await authCore.onApiKeyLogin({
                 platform,
@@ -1514,7 +1583,6 @@ function createCoreRouter() {
                 devRcAccountId,
                 connectorId,
                 isPrivate,
-                canPersistManagedAuth,
                 hashedRcExtensionId: hashedExtensionId,
                 additionalInfo
             });
@@ -1549,6 +1617,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -1563,7 +1633,7 @@ function createCoreRouter() {
         tracer?.trace('unAuthorize:start', { query: req.query });
         let platformName = null;
         let success = false;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -1599,6 +1669,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -1634,7 +1706,7 @@ function createCoreRouter() {
         let success = false;
         let resultCount = 0;
         let extraData: any = {};
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -1647,7 +1719,7 @@ function createCoreRouter() {
                 }
                 const { id: userId, platform } = decodedToken;
                 platformName = platform;
-                const { successful, returnMessage, contact, extraDataTracking, isRevokeUserSession } = await contactCore.findContact({
+                const { successful, returnMessage, contact, extraDataTracking, isRevokeUserSession, errorCode } = await contactCore.findContact({
                     platform,
                     userId,
                     phoneNumber: req.query.phoneNumber.replace(' ', '+'),
@@ -1661,8 +1733,13 @@ function createCoreRouter() {
                     success = false;
                 }
                 else {
-                    tracer?.trace('findContact:result', { successful, returnMessage, contact });
-                    res.status(200).send(wrapDebugResponse(tracer, { successful, returnMessage, contact }));
+                    tracer?.trace('findContact:result', { successful, returnMessage, contact, errorCode });
+                    res.status(200).json(wrapDebugResponse(tracer, {
+                        successful,
+                        returnMessage,
+                        contact,
+                        ...(errorCode ? { errorCode } : {})
+                    }));
                     if (successful) {
                         const nonNewContact = contact?.filter(c => !c.isNewContact) ?? [];
                         resultCount = nonNewContact.length;
@@ -1693,6 +1770,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -1711,7 +1790,7 @@ function createCoreRouter() {
         tracer?.trace('getAccountData:start', { query: req.query });
         let platformName = null;
         let success = false;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -1767,6 +1846,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -1782,7 +1863,7 @@ function createCoreRouter() {
         let platformName = null;
         let success = false;
         let extraData: any = {};
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -1827,6 +1908,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -1846,7 +1929,7 @@ function createCoreRouter() {
         let platformName = null;
         let success = false;
         let extraData: any = {};
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -1912,6 +1995,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -1934,7 +2019,7 @@ function createCoreRouter() {
         let platformName = null;
         let success = false;
         let extraData: any = {};
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -2002,6 +2087,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -2024,7 +2111,7 @@ function createCoreRouter() {
         let platformName = null;
         let success = false;
         let extraData: any = {};
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -2091,6 +2178,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -2113,7 +2202,7 @@ function createCoreRouter() {
         let platformName = null;
         let success = false;
         let extraData: any = {};
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -2184,6 +2273,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -2203,7 +2294,7 @@ function createCoreRouter() {
         let platformName = null;
         let success = false;
         let extraData: any = {};
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -2259,6 +2350,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -2278,7 +2371,7 @@ function createCoreRouter() {
         let platformName = null;
         let success = false;
         let extraData: any = {};
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -2335,6 +2428,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -2354,7 +2449,7 @@ function createCoreRouter() {
         let platformName = null;
         let success = false;
         let extraData: any = {};
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -2411,6 +2506,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -2429,7 +2526,7 @@ function createCoreRouter() {
         let platformName = null;
         let success = false;
         let extraData: any = {};
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -2462,6 +2559,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -2480,7 +2579,7 @@ function createCoreRouter() {
         let platformName = null;
         let success = false;
         let extraData: any = {};
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -2492,7 +2591,7 @@ function createCoreRouter() {
                 }
                 const { id: userId, platform } = decodedToken;
                 platformName = platform;
-                const { successful, logs, returnMessage, extraDataTracking, isRevokeUserSession } = await logCore.getCallLog({
+                const { successful, logs, returnMessage, extraDataTracking, isRevokeUserSession, errorCode } = await logCore.getCallLog({
                     userId,
                     sessionIds: req.query.sessionIds,
                     extensionNumber: req.query.extensionNumber,
@@ -2505,7 +2604,12 @@ function createCoreRouter() {
                     success = false;
                 }
                 else {
-                    res.status(200).send(wrapDebugResponse(tracer, { successful, logs, returnMessage }));
+                    res.status(200).json(wrapDebugResponse(tracer, {
+                        successful,
+                        logs,
+                        returnMessage,
+                        ...(errorCode ? { errorCode } : {})
+                    }));
                     success = true;
                     if (extraDataTracking) {
                         extraData = extraDataTracking;
@@ -2533,6 +2637,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -2551,7 +2657,7 @@ function createCoreRouter() {
         let platformName = null;
         let success = false;
         let extraData: any = {};
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -2563,7 +2669,7 @@ function createCoreRouter() {
                 }
                 const { id: userId, platform } = decodedToken;
                 platformName = platform;
-                const { successful, logId, returnMessage, extraDataTracking, isRevokeUserSession } = await logCore.createCallLog({ jwtToken, platform, userId, incomingData: req.body, hashedAccountId: hashedAccountId ?? util.getHashValue(req.body.logInfo?.accountId, process.env.HASH_KEY), isFromSSCL: userAgent === 'SSCL' });
+                const { successful, logId, returnMessage, extraDataTracking, isRevokeUserSession } = await logCore.createCallLog({ jwtToken, platform, userId, incomingData: req.body, analyticsIdentity: { accountId: hashedAccountId, extensionId: hashedExtensionId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, eventAddedVia }, hashedAccountId: hashedAccountId ?? util.getHashValue(req.body.logInfo?.accountId, process.env.HASH_KEY), isFromSSCL: userAgent === 'SSCL' });
                 if (isRevokeUserSession) {
                     sendCrmSessionRevokeResponse(res, tracer, { successful, returnMessage });
                     success = false;
@@ -2573,7 +2679,7 @@ function createCoreRouter() {
                         extraData = extraDataTracking;
                     }
                     const response = { successful, logId, returnMessage } satisfies CallLogMutationResponse;
-                    res.status(200).send(wrapDebugResponse(tracer, response));
+                    res.status(200).json(wrapDebugResponse(tracer, response));
                     success = true;
                 }
             }
@@ -2597,6 +2703,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -2615,7 +2723,7 @@ function createCoreRouter() {
         let platformName = null;
         let success = false;
         let extraData: any = {};
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -2627,7 +2735,7 @@ function createCoreRouter() {
                 }
                 const { id: userId, platform } = decodedToken;
                 platformName = platform;
-                const { successful, logId, updatedNote, returnMessage, extraDataTracking, isRevokeUserSession } = await logCore.updateCallLog({ jwtToken, platform, userId, incomingData: req.body, hashedAccountId: hashedAccountId ?? util.getHashValue(req.body.accountId, process.env.HASH_KEY), isFromSSCL: userAgent === 'SSCL' });
+                const { successful, logId, updatedNote, returnMessage, extraDataTracking, isRevokeUserSession } = await logCore.updateCallLog({ jwtToken, platform, userId, incomingData: req.body, analyticsIdentity: { accountId: hashedAccountId, extensionId: hashedExtensionId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, eventAddedVia }, hashedAccountId: hashedAccountId ?? util.getHashValue(req.body.accountId, process.env.HASH_KEY), isFromSSCL: userAgent === 'SSCL' });
                 if (isRevokeUserSession) {
                     sendCrmSessionRevokeResponse(res, tracer, { successful, returnMessage });
                     success = false;
@@ -2636,7 +2744,7 @@ function createCoreRouter() {
                     if (extraDataTracking) {
                         extraData = extraDataTracking;
                     }
-                    res.status(200).send(wrapDebugResponse(tracer, { successful, logId, updatedNote, returnMessage }));
+                    res.status(200).json(wrapDebugResponse(tracer, { successful, logId, updatedNote, returnMessage }));
                     success = true;
                 }
             }
@@ -2660,6 +2768,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -2681,7 +2791,7 @@ function createCoreRouter() {
         let platformName = null;
         let success = false;
         let extraData: any = {};
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -2716,7 +2826,7 @@ function createCoreRouter() {
                         extraData = extraDataTracking;
                     }
                     const response = { successful, returnMessage } satisfies BasicMutationResponse;
-                    res.status(200).send(wrapDebugResponse(tracer, response));
+                    res.status(200).json(wrapDebugResponse(tracer, response));
                     success = true;
                 }
             }
@@ -2740,6 +2850,87 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
+            success,
+            requestDuration: (requestEndTime - requestStartTime) / 1000,
+            userAgent,
+            ip,
+            author,
+            extras: {
+                ...extraData
+            },
+            eventAddedVia
+        });
+    });
+    router.post('/messageLog/match', async function (req, res) {
+        const requestStartTime = new Date().getTime();
+        const tracer = req.headers['is-debug'] === 'true' ? DebugTracer.fromRequest(req) : null;
+        tracer?.trace('matchMessageLog:start', {
+            conversationId: req.body?.conversationId,
+            messageIdsCount: Array.isArray(req.body?.messageIds) ? req.body.messageIds.length : undefined,
+        });
+        let platformName = null;
+        let success = false;
+        let extraData: any = {};
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        try {
+            const jwtToken = req.jwtToken || req.query.jwtToken;
+            if (jwtToken) {
+                const decodedToken = jwt.decodeJwt(jwtToken);
+                if (!decodedToken) {
+                    tracer?.trace('matchMessageLog:invalidToken', {});
+                    res.status(400).send(wrapDebugResponse(tracer, 'Please go to Settings and authorize CRM platform'));
+                    return;
+                }
+                const parsedBody = MessageLogMatchRequestSchema.safeParse(req.body ?? {});
+                if (!parsedBody.success) {
+                    tracer?.trace('matchMessageLog:invalidBody', { issues: parsedBody.error.issues });
+                    extraData.statusCode = 400;
+                    res.status(400).send(wrapDebugResponse(tracer, {
+                        successful: false,
+                        returnMessage: {
+                            message: 'Invalid message log match request',
+                            messageType: 'warning',
+                        },
+                    }));
+                    return;
+                }
+                const { id: userId, platform } = decodedToken;
+                platformName = platform;
+                const { conversationId, messageIds } = parsedBody.data;
+                const { successful, logs, messageLogs, returnMessage } = await logCore.getMessageLog({
+                    userId,
+                    platform,
+                    conversationId: String(conversationId),
+                    messageIds,
+                });
+                const response = { successful, logs, messageLogs, returnMessage } satisfies MessageLogMatchResponse;
+                res.status(200).send(wrapDebugResponse(tracer, response));
+                success = true;
+            }
+            else {
+                tracer?.trace('matchMessageLog:noToken', {});
+                res.status(400).send(wrapDebugResponse(tracer, 'Please go to Settings and authorize CRM platform'));
+                success = false;
+            }
+        }
+        catch (e) {
+            logger.error('Match message log failed', { platform: platformName, stack: e.stack });
+            extraData.statusCode = e.response?.status ?? 'unknown';
+            res.status(400).send(wrapDebugResponse(tracer, { error: getErrorResponse(e) }));
+            tracer?.traceError('matchMessageLog:error', e, { platform: platformName });
+            success = false;
+        }
+        const requestEndTime = new Date().getTime();
+        analytics.track({
+            eventName: 'Match message log',
+            interfaceName: 'matchMessageLog',
+            connectorName: platformName,
+            accountId: hashedAccountId,
+            extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -2759,7 +2950,7 @@ function createCoreRouter() {
         let success = false;
         let statusCode = 200;
         let extraData: any = {};
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -2771,7 +2962,7 @@ function createCoreRouter() {
                 }
                 const { id: userId, platform } = decodedToken;
                 platformName = platform;
-                const { successful, returnMessage, logIds, extraDataTracking, isRevokeUserSession } = await logCore.createMessageLog({ platform, userId, incomingData: req.body, hashedAccountId: hashedAccountId ?? util.getHashValue(req.body.logInfo?.accountId, process.env.HASH_KEY) });
+                const { successful, returnMessage, logIds, messageLogs, extraDataTracking, isRevokeUserSession } = await logCore.createMessageLog({ platform, userId, incomingData: req.body, analyticsIdentity: { accountId: hashedAccountId, extensionId: hashedExtensionId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, eventAddedVia }, hashedAccountId: hashedAccountId ?? util.getHashValue(req.body.logInfo?.accountId, process.env.HASH_KEY) });
                 if (isRevokeUserSession) {
                     sendCrmSessionRevokeResponse(res, tracer, { successful, returnMessage });
                     success = false;
@@ -2780,8 +2971,8 @@ function createCoreRouter() {
                     if (extraDataTracking) {
                         extraData = extraDataTracking;
                     }
-                    const response = { successful, returnMessage, logIds } satisfies MessageLogResponse;
-                    res.status(200).send(wrapDebugResponse(tracer, response));
+                    const response = { successful, returnMessage, logIds, messageLogs } satisfies MessageLogResponse;
+                    res.status(200).json(wrapDebugResponse(tracer, response));
                     success = true;
                 }
             }
@@ -2805,6 +2996,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -2824,7 +3017,7 @@ function createCoreRouter() {
         let platformName = null;
         let success = false;
         let statusCode = 200;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (!jwtToken) {
@@ -2849,6 +3042,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -2867,7 +3062,7 @@ function createCoreRouter() {
         let platformName = null;
         let success = false;
         let statusCode = 200;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (!jwtToken) {
@@ -2892,6 +3087,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -2908,7 +3105,7 @@ function createCoreRouter() {
         let platformName = null;
         let success = false;
         let statusCode = 200;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             const id = req.query.id;
@@ -2940,6 +3137,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -2956,7 +3155,7 @@ function createCoreRouter() {
         let platformName = null;
         let success = false;
         let statusCode = 200;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (!jwtToken) {
@@ -2987,6 +3186,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -3003,7 +3204,7 @@ function createCoreRouter() {
         let platformName = null;
         let success = false;
         let statusCode = 200;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
             const jwtToken = req.jwtToken || req.query.jwtToken;
             if (jwtToken) {
@@ -3047,6 +3248,75 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
+            success,
+            requestDuration: (requestEndTime - requestStartTime) / 1000,
+            userAgent,
+            ip,
+            author,
+            extras: {
+                statusCode
+            }
+        });
+    });
+    router.post('/contact/widget', async function (req, res) {
+        const requestStartTime = new Date().getTime();
+        const tracer = req.headers['is-debug'] === 'true' ? DebugTracer.fromRequest(req) : null;
+        tracer?.trace('getContactWidget:start', { body: req.body });
+        let platformName = null;
+        let success = false;
+        let statusCode = 200;
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        try {
+            const jwtToken = req.jwtToken || req.query.jwtToken;
+            if (jwtToken) {
+                const decodedToken = jwt.decodeJwt(jwtToken);
+                if (!decodedToken) {
+                    tracer?.trace('getContactWidget:invalidJwtToken', {});
+                    res.status(400).send(wrapDebugResponse(tracer, 'Invalid JWT token'));
+                    success = false;
+                    return;
+                }
+                const { id: userId, platform } = decodedToken;
+                platformName = platform;
+                const { phoneNumber, contacts } = req.body ?? {};
+                if (!phoneNumber || !Array.isArray(contacts)) {
+                    res.status(400).send(wrapDebugResponse(tracer, 'Please provide phoneNumber and contacts.'));
+                    return;
+                }
+                const { successful, returnMessage, widgets, isRevokeUserSession } = await contactCore.getContactWidget({ platform, userId, phoneNumber, contacts });
+                if (isRevokeUserSession) {
+                    sendCrmSessionRevokeResponse(res, tracer, { successful, returnMessage });
+                    success = false;
+                }
+                else {
+                    res.status(200).send(wrapDebugResponse(tracer, { successful, returnMessage, widgets: widgets ?? [] }));
+                    success = successful;
+                }
+            }
+            else {
+                tracer?.trace('getContactWidget:noToken', {});
+                res.status(400).send(wrapDebugResponse(tracer, 'Please go to Settings and authorize CRM platform'));
+                success = false;
+            }
+        }
+        catch (e) {
+            logger.error('Get contact widget failed', { platform: platformName, stack: e.stack });
+            statusCode = e.response?.status ?? 'unknown';
+            res.status(400).send(wrapDebugResponse(tracer, { error: getErrorResponse(e) }));
+            tracer?.traceError('getContactWidget:error', e, { platform: platformName });
+            success = false;
+        }
+        const requestEndTime = new Date().getTime();
+        analytics.track({
+            eventName: 'Get contact widget',
+            interfaceName: 'getContactWidget',
+            connectorName: platformName,
+            accountId: hashedAccountId,
+            extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -3063,7 +3333,7 @@ function createCoreRouter() {
         tracer?.trace('getAdminReport:start', { query: req.query });
         let platformName = null;
         let success = false;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         const jwtToken = req.jwtToken || req.query.jwtToken;
         try {
             if (jwtToken) {
@@ -3072,6 +3342,16 @@ function createCoreRouter() {
                 if (!user) {
                     tracer?.trace('getAdminReport:userNotFound', {});
                     res.status(400).send(wrapDebugResponse(tracer, 'User not found'));
+                    return;
+                }
+                const rcAccessToken = normalizeTokenValue(req.get('X-RC-Access-Token'));
+                if (!rcAccessToken) {
+                    res.status(401).send(wrapDebugResponse(tracer, 'Missing RingCentral access token'));
+                    return;
+                }
+                const { isValidated, rcAccountId } = await adminCore.validateAdminRole({ rcAccessToken });
+                if (!isValidated || !rcAccountId || !user.rcAccountId || String(rcAccountId) !== String(user.rcAccountId)) {
+                    res.status(403).send(wrapDebugResponse(tracer, 'Administrator access required for this account'));
                     return;
                 }
                 const report = await adminCore.getAdminReport({ rcAccountId: user.rcAccountId, timezone: req.query.timezone, timeFrom: req.query.timeFrom, timeTo: req.query.timeTo, groupBy: req.query.groupBy });
@@ -3095,6 +3375,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -3109,7 +3391,7 @@ function createCoreRouter() {
         tracer?.trace('getUserReport:start', { query: req.query });
         let platformName = null;
         let success = false;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         const jwtToken = req.jwtToken || req.query.jwtToken;
         try {
             if (jwtToken) {
@@ -3140,6 +3422,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -3177,14 +3461,19 @@ function createCoreRouter() {
         tracer?.trace('getErrorLogReportURL:start', { query: req.query });
         let platformName = null;
         let success = false;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         const jwtToken = req.jwtToken || req.query.jwtToken;
         if (jwtToken) {
             const unAuthData = jwt.decodeJwt(jwtToken);
-            const uploadUrl = await s3ErrorLogReport.getUploadUrl({ userId: unAuthData?.id, platform: unAuthData?.platform });
-            const response = { presignedUrl: uploadUrl } satisfies DebugReportUrlResponse;
-            res.status(200).send(wrapDebugResponse(tracer, response));
-            success = true;
+            try {
+                const uploadUrl = await s3ErrorLogReport.getUploadUrl({ userId: unAuthData?.id, platform: unAuthData?.platform });
+                const response = { presignedUrl: uploadUrl } satisfies DebugReportUrlResponse;
+                res.status(200).json(wrapDebugResponse(tracer, response));
+                success = true;
+            } catch (error) {
+                logger.error('Error report storage is unavailable', { stack: error.stack });
+                res.status(503).json(wrapDebugResponse(tracer, { successful: false, message: 'Error report storage is unavailable' }));
+            }
         }
         else {
             tracer?.trace('getErrorLogReportURL:invalidRequest', {});
@@ -3198,6 +3487,8 @@ function createCoreRouter() {
             connectorName: platformName,
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
@@ -3232,40 +3523,40 @@ function createCoreRouter() {
         const tracer = req.headers['is-debug'] === 'true' ? DebugTracer.fromRequest(req) : null;
         tracer?.trace('pluginRegister:start', { body: req.body });
         let success = false;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        let pluginMetadata = {};
+        let trackingErrorCode;
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
-            const { pluginId, rcAccountId, pluginAccess, pluginName, ownerRcAccountId } = req.body || {};
+            const { pluginId, pluginAccess, pluginName, ownerRcAccountId } = req.body || {};
             const rcAccessToken = getRcAccessTokenFromRequest(req);
-            if (!pluginId || !rcAccountId) {
-                res.status(400).send(wrapDebugResponse(tracer, { successful: false, returnMessage: 'pluginId and rcAccountId are required' }));
+            if (!pluginId) {
+                res.status(400).send(wrapDebugResponse(tracer, { successful: false, returnMessage: 'pluginId is required' }));
                 return;
             }
             if (!rcAccessToken) {
                 res.status(400).send(wrapDebugResponse(tracer, { successful: false, returnMessage: 'Missing RingCentral access token' }));
                 return;
             }
-            const { isValidated, rcAccountId: validatedRcAccountId } = await adminCore.validateAdminRole({ rcAccessToken });
-            if (!isValidated) {
+            const { isValidated, rcAccountId } = await adminCore.validateAdminRole({ rcAccessToken });
+            if (!isValidated || !rcAccountId) {
                 res.status(403).send(wrapDebugResponse(tracer, { successful: false, returnMessage: 'Admin validation failed' }));
                 return;
             }
-            if (validatedRcAccountId?.toString() !== rcAccountId?.toString()) {
-                res.status(403).send(wrapDebugResponse(tracer, { successful: false, returnMessage: 'rcAccountId mismatch' }));
-                return;
-            }
 
-            await pluginCore.registerPluginAccount({
+            const registration = await pluginCore.registerPluginAccount({
                 pluginId,
                 rcAccessToken,
-                rcAccountId: rcAccountId?.toString(),
+                rcAccountId: String(rcAccountId),
                 ownerRcAccountId: ownerRcAccountId?.toString(),
                 pluginAccess,
                 pluginName,
             });
+            pluginMetadata = registration?.analyticsMetadata ?? { pluginAccess };
             const response = { successful: true } satisfies PluginMutationResponse;
             res.status(200).send(wrapDebugResponse(tracer, response));
             success = true;
         } catch (e) {
+            trackingErrorCode = pluginErrorCode(e);
             logger.error('Plugin register failed', { stack: e.stack });
             res.status(400).send(wrapDebugResponse(tracer, { successful: false, returnMessage: getErrorResponse(e) }));
             tracer?.traceError('pluginRegister:error', e);
@@ -3278,12 +3569,15 @@ function createCoreRouter() {
             interfaceName: 'pluginRegister',
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
             ip,
             author,
-            eventAddedVia
+            eventAddedVia,
+            extras: { pluginId: req.body?.pluginId, ...pluginMetadata, ...(trackingErrorCode ? { errorCode: trackingErrorCode } : {}) }
         });
     });
 
@@ -3292,36 +3586,35 @@ function createCoreRouter() {
         const tracer = req.headers['is-debug'] === 'true' ? DebugTracer.fromRequest(req) : null;
         tracer?.trace('pluginUnregister:start', { query: req.query });
         let success = false;
-        const { hashedExtensionId, hashedAccountId, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
+        let pluginMetadata = {};
+        let trackingErrorCode;
+        const { hashedExtensionId, hashedAccountId, rcAccountIdRaw, rcExtensionIdRaw, userAgent, ip, author, eventAddedVia } = getAnalyticsVariablesInReqHeaders({ headers: req.headers })
         try {
-            const { pluginId, rcAccountId, pluginName } = req.query || {};
+            const { pluginId, pluginName } = req.query || {};
             const rcAccessToken = getRcAccessTokenFromRequest(req);
-            if (!pluginId || !rcAccountId) {
-                res.status(400).send(wrapDebugResponse(tracer, { successful: false, returnMessage: 'pluginId and rcAccountId are required' }));
+            if (!pluginId) {
+                res.status(400).send(wrapDebugResponse(tracer, { successful: false, returnMessage: 'pluginId is required' }));
                 return;
             }
             if (!rcAccessToken) {
                 res.status(400).send(wrapDebugResponse(tracer, { successful: false, returnMessage: 'Missing RingCentral access token' }));
                 return;
             }
-            const { isValidated, rcAccountId: validatedRcAccountId } = await adminCore.validateAdminRole({ rcAccessToken });
-            if (!isValidated) {
+            const { isValidated, rcAccountId } = await adminCore.validateAdminRole({ rcAccessToken });
+            if (!isValidated || !rcAccountId) {
                 res.status(403).send(wrapDebugResponse(tracer, { successful: false, returnMessage: 'Admin validation failed' }));
                 return;
             }
-            if (validatedRcAccountId?.toString() !== rcAccountId?.toString()) {
-                res.status(403).send(wrapDebugResponse(tracer, { successful: false, returnMessage: 'rcAccountId mismatch' }));
-                return;
-            }
 
-            await pluginCore.unregisterPluginAccount({
+            pluginMetadata = await pluginCore.unregisterPluginAccount({
                 pluginId,
-                rcAccountId: rcAccountId?.toString(),
+                rcAccountId: String(rcAccountId),
                 pluginName,
             });
             res.status(200).send(wrapDebugResponse(tracer, { successful: true }));
             success = true;
         } catch (e) {
+            trackingErrorCode = pluginErrorCode(e);
             logger.error('Plugin unregister failed', { stack: e.stack });
             res.status(400).send(wrapDebugResponse(tracer, { successful: false, returnMessage: getErrorResponse(e) }));
             tracer?.traceError('pluginUnregister:error', e);
@@ -3333,12 +3626,15 @@ function createCoreRouter() {
             interfaceName: 'pluginUnregister',
             accountId: hashedAccountId,
             extensionId: hashedExtensionId,
+            rcAccountIdRaw,
+            rcExtensionIdRaw,
             success,
             requestDuration: (requestEndTime - requestStartTime) / 1000,
             userAgent,
             ip,
             author,
-            eventAddedVia
+            eventAddedVia,
+            extras: { pluginId: req.query?.pluginId, ...pluginMetadata, ...(trackingErrorCode ? { errorCode: trackingErrorCode } : {}) }
         });
     });
 

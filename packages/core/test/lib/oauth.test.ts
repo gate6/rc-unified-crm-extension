@@ -14,7 +14,8 @@ jest.mock('../../models/dynamo/lockSchema', () => ({
 const ClientOAuth2 = require('client-oauth2');
 const { UserModel } = require('../../models/userModel');
 const connectorRegistry = require('../../connector/registry');
-const { getOAuthApp, checkAndRefreshAccessToken } = require('../../lib/oauth');
+const { getOAuthApp, checkAndRefreshAccessToken, useRedirectFollowingRequest } = require('../../lib/oauth');
+const axios = require('axios');
 const tsOauth = require('../../lib/oauth.ts');
 
 describe('oauth', () => {
@@ -99,6 +100,85 @@ describe('oauth', () => {
         redirectUri: undefined,
         scopes: undefined
       });
+    });
+
+    test('should configure form-body client credentials for token exchange and refresh', () => {
+      const config = {
+        clientId: 'service-now-client-id',
+        clientSecret: 'service-now-client-secret',
+        accessTokenUri: 'https://tenant.service-now.com/oauth_token.do',
+        redirectUri: 'https://app.example.com/callback',
+        tokenEndpointAuthMethod: 'client_secret_post'
+      };
+
+      ClientOAuth2.mockReturnValue({});
+
+      getOAuthApp(config);
+
+      expect(ClientOAuth2).toHaveBeenCalledWith(expect.objectContaining({
+        body: {
+          client_id: config.clientId,
+          client_secret: config.clientSecret
+        },
+        headers: {
+          Authorization: undefined
+        }
+      }));
+    });
+  });
+
+  describe('useRedirectFollowingRequest', () => {
+    test('should send the token request through axios, dropping undefined headers', async () => {
+      const requestSpy = jest.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: '{"access_token":"a"}' });
+      const app = useRedirectFollowingRequest({});
+
+      const result = await app.request('POST', 'https://auth-emea.bullhornstaffing.com/oauth/token', 'code=1', {
+        Authorization: 'Basic abc',
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: undefined
+      });
+
+      expect(result).toEqual({ status: 200, body: '{"access_token":"a"}' });
+      const options: any = requestSpy.mock.calls[0][0];
+      expect(options).toMatchObject({
+        method: 'POST',
+        url: 'https://auth-emea.bullhornstaffing.com/oauth/token',
+        data: 'code=1',
+        maxRedirects: 5,
+        validateStatus: expect.any(Function)
+      });
+      expect(options.headers).toEqual({
+        Authorization: 'Basic abc',
+        'Content-Type': 'application/x-www-form-urlencoded'
+      });
+    });
+
+    test('preserves Authorization on a trusted regional redirect and blocks other destinations', async () => {
+      const requestSpy = jest.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: '' });
+      const app = useRedirectFollowingRequest({});
+      await app.request('POST', 'https://auth-emea.bullhornstaffing.com/oauth/token', 'code=1', { Authorization: 'Basic abc' });
+      const { beforeRedirect } = requestSpy.mock.calls[0][0] as any;
+
+      const sameDomain: any = { href: 'https://auth-east.bullhornstaffing.com/oauth/token', headers: {} };
+      beforeRedirect(sameDomain);
+      expect(sameDomain.headers.Authorization).toBe('Basic abc');
+
+      const otherDomain: any = { href: 'https://other.example.test/oauth/token', headers: {} };
+      expect(() => beforeRedirect(otherDomain)).toThrow('Invalid Bullhorn OAuth token endpoint');
+      expect(otherDomain.headers).toEqual({});
+    });
+
+    test.each([
+      'https://auth.bullhornstaffing.com.example.test/oauth/token',
+      'http://auth.bullhornstaffing.com/oauth/token',
+      'https://auth.bullhornstaffing.com:8443/oauth/token',
+      'https://auth.bullhornstaffing.com/oauth/authorize',
+    ])('rejects an unapproved token endpoint before making a request: %s', async (url) => {
+      const requestSpy = jest.spyOn(axios, 'request');
+      const app = useRedirectFollowingRequest({});
+      await expect(app.request('POST', url, 'grant_type=authorization_code', {}))
+        .rejects.toThrow('Invalid Bullhorn OAuth token endpoint');
+      expect(requestSpy).not.toHaveBeenCalled();
     });
   });
 

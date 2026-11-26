@@ -6,6 +6,7 @@ import type {
 } from '../types';
 
 const ClientOAuth2 = require('client-oauth2');
+const axios = require('axios');
 const moment = require('moment');
 const { UserModel: UserModelImport } = require('../models/userModel');
 const UserModel = UserModelImport as any;
@@ -69,6 +70,65 @@ async function recoverConcurrentlyRefreshedUser(
     return null;
 }
 
+export function requireBullhornTokenUrl(value: unknown): URL {
+    let url: URL;
+    try {
+        url = new URL(typeof value === 'string' ? value : '');
+    } catch {
+        throw new Error('Invalid Bullhorn OAuth token endpoint');
+    }
+    if (url.protocol !== 'https:'
+        || !/^auth(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?\.bullhornstaffing\.com$/.test(url.hostname)
+        || url.port || url.username || url.password || url.pathname !== '/oauth/token'
+        || url.search || url.hash) {
+        throw new Error('Invalid Bullhorn OAuth token endpoint');
+    }
+    return url;
+}
+
+export function bullhornTokenRedirectOptions(authorization?: string) {
+    return {
+        maxRedirects: 5,
+        beforeRedirect: (options: { href?: string; headers: Record<string, string> }) => {
+            requireBullhornTokenUrl(options.href);
+            if (authorization) {
+                options.headers.Authorization = authorization;
+            }
+        }
+    };
+}
+
+// client-oauth2 sends token requests through popsicle, which does not follow 307/308 redirects
+// for POST: it destroys the redirect response body and returns it anyway, so reading it throws
+// "Body is destroyed". Platforms known to redirect their token endpoint (e.g. Bullhorn clusters)
+// opt in to this axios-based request, which follows 307/308 and keeps the POST.
+async function requestFollowingRedirect(
+    method: string,
+    url: string,
+    body: string,
+    headers: Record<string, string | undefined>
+): Promise<{ status: number; body: string }> {
+    const cleanHeaders = Object.fromEntries(
+        Object.entries(headers ?? {}).filter(([, value]) => value !== undefined)
+    ) as Record<string, string>;
+    const response = await axios.request({
+        method,
+        url: requireBullhornTokenUrl(url).href,
+        data: body,
+        headers: cleanHeaders,
+        ...bullhornTokenRedirectOptions(cleanHeaders.Authorization),
+        responseType: 'text',
+        transformResponse: (data: unknown) => data,
+        validateStatus: () => true
+    });
+    return { status: response.status, body: response.data };
+}
+
+function useRedirectFollowingRequest(app: OAuthAppLike): OAuthAppLike {
+    app.request = requestFollowingRedirect;
+    return app;
+}
+
 // oauthApp strategy is default to 'code' which use credentials to get accessCode, then exchange for accessToken and refreshToken.
 // To change to other strategies, please refer to: https://github.com/mulesoft-labs/js-client-oauth2
 function getOAuthApp({
@@ -77,15 +137,30 @@ function getOAuthApp({
     accessTokenUri,
     authorizationUri,
     redirectUri,
-    scopes
+    scopes,
+    tokenEndpointAuthMethod
 }: OAuthInfo): OAuthAppLike {
+    const usesFormBodyClientSecret = tokenEndpointAuthMethod === 'client_secret_post';
     return new ClientOAuth2({
         clientId: clientId,
         clientSecret: clientSecret,
         accessTokenUri: accessTokenUri,
         authorizationUri: authorizationUri,
         redirectUri: redirectUri,
-        scopes: scopes
+        scopes: scopes,
+        ...(usesFormBodyClientSecret ? {
+            body: {
+                client_id: clientId,
+                client_secret: clientSecret
+            },
+            headers: {
+                // client-oauth2 always computes a Basic-auth Authorization header internally
+                // when clientSecret is set, then shallow-merges these headers on top. An empty
+                // string still sends a present-but-empty header (`Authorization: `), which some
+                // servers reject as malformed; `undefined` is what actually omits the header.
+                Authorization: undefined
+            }
+        } : {})
     });
 }
 
@@ -232,5 +307,6 @@ async function checkAndRefreshAccessToken(
 
 export {
     checkAndRefreshAccessToken,
-    getOAuthApp
+    getOAuthApp,
+    useRedirectFollowingRequest
 };

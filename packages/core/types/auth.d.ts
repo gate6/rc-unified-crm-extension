@@ -13,6 +13,7 @@ export interface OAuthInfo {
   customState?: string;
   hostname?: string;
   failMessage?: string;
+  tokenEndpointAuthMethod?: 'client_secret_basic' | 'client_secret_post';
   [key: string]: unknown;
 }
 
@@ -80,6 +81,7 @@ export interface OAuthCallbackParams {
   hostname?: string;
   tokenUrl?: string;
   query: OAuthCallbackQuery;
+  verifiedRcAccountId?: string;
   hashedRcExtensionId?: string;
   isFromMCP?: boolean;
 }
@@ -98,6 +100,27 @@ export interface ApiKeyLoginParams {
   hashedRcExtensionId?: string;
   additionalInfo?: Record<string, unknown>;
 }
+
+export type ValidateApiKeyLogin = (
+  context: Pick<ApiKeyLoginParams, 'rcAccountId' | 'rcExtensionId'>
+) => ReturnMessage | undefined | Promise<ReturnMessage | undefined>;
+
+export interface ApiKeyUserSaveContext {
+  existingUser: {
+    platform?: string;
+    rcAccountId?: string | number | null;
+    accessToken?: unknown;
+    platformAdditionalInfo?: Record<string, unknown> | null;
+  } | null;
+  platformUserInfo: SaveUserInfoParams['platformUserInfo'];
+  rcAccountId?: string | number;
+  accessToken?: unknown;
+}
+
+/** Return a warning to deny the write while the existing user row is locked. */
+export type ValidateApiKeyUserSave = (
+  context: ApiKeyUserSaveContext
+) => ReturnMessage | undefined | Promise<ReturnMessage | undefined>;
 
 export interface SaveUserInfoParams {
   platformUserInfo: PlatformUserInfo & {

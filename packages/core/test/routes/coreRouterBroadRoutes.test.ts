@@ -4,6 +4,7 @@ const request = require('supertest');
 jest.mock('../../handlers/log', () => ({
   saveNoteCache: jest.fn(),
   getCallLog: jest.fn(),
+  getMessageLog: jest.fn(),
   createCallLog: jest.fn(),
   updateCallLog: jest.fn(),
   createMessageLog: jest.fn(),
@@ -13,6 +14,7 @@ jest.mock('../../handlers/contact', () => ({
   findContact: jest.fn(),
   createContact: jest.fn(),
   findContactWithName: jest.fn(),
+  getContactWidget: jest.fn(),
 }));
 jest.mock('../../handlers/appointment', () => ({
   listAppointments: jest.fn(),
@@ -103,6 +105,7 @@ jest.mock('../../lib/s3ErrorLogReport', () => ({
   getUploadUrl: jest.fn(),
 }));
 jest.mock('../../lib/authSession', () => ({
+  claimAuthSession: jest.fn(),
   updateAuthSession: jest.fn(),
 }));
 jest.mock('../../mcp/mcpHandler', () => ({
@@ -132,7 +135,7 @@ const connectorRegistry = require('../../connector/registry');
 const analytics = require('../../lib/analytics');
 const jwt = require('../../lib/jwt');
 const s3ErrorLogReport = require('../../lib/s3ErrorLogReport');
-const { updateAuthSession } = require('../../lib/authSession');
+const { claimAuthSession, updateAuthSession } = require('../../lib/authSession');
 const mcpHandler = require('../../mcp/mcpHandler');
 const { UserModel } = require('../../models/userModel');
 const {
@@ -325,6 +328,7 @@ describe('Core router broad route coverage', () => {
       userInfo: { id: 'user-1', name: 'CRM User' },
       returnMessage: { messageType: 'success', message: 'Connected' },
     });
+    claimAuthSession.mockResolvedValue({ rcExtensionId: 'ext-1', rcAccountId: 'rc-account-1' });
     authCore.onApiKeyLogin.mockResolvedValue({
       userInfo: { id: 'user-1', name: 'CRM User' },
       returnMessage: { messageType: 'success', message: 'Connected' },
@@ -404,6 +408,11 @@ describe('Core router broad route coverage', () => {
       logs: [{ sessionId: 'session-1' }],
       returnMessage: { messageType: 'success', message: 'Found' },
       extraDataTracking: { logs: 1 },
+    });
+    logCore.getMessageLog.mockResolvedValue({
+      successful: true,
+      logs: [{ messageId: 'msg-1', matched: true, logId: 'crm-msg-1' }],
+      messageLogs: { 'msg-1': 'crm-msg-1' },
     });
     logCore.createCallLog.mockResolvedValue({
       successful: true,
@@ -697,6 +706,7 @@ describe('Core router broad route coverage', () => {
       .query({
         callbackUri: `https://redirect.example.com/callback?state=${callbackState}`,
         code: 'oauth-code',
+        rcAccountId: 'legacy-account',
       });
     expect(callbackResponse.body).toEqual({
       successful: true,
@@ -708,6 +718,10 @@ describe('Core router broad route coverage', () => {
       eventName: 'OAuth Callback',
       success: true,
     }));
+    expect(authCore.onOAuthCallback).toHaveBeenLastCalledWith(expect.objectContaining({
+      verifiedRcAccountId: undefined,
+      query: expect.objectContaining({ rcAccountId: undefined }),
+    }));
 
     const mcpState = encodeURIComponent('platform=testCRM&hostname=crm.example.com&sessionId=session-1');
     await expect(request(app).get('/oauth-callback').query({
@@ -715,6 +729,10 @@ describe('Core router broad route coverage', () => {
       code: 'oauth-code',
     })).resolves.toMatchObject({ status: 200, text: 'Authentication successful. Please go back to AI Agent and confirm it.' });
     expect(updateAuthSession).toHaveBeenCalledWith('session-1', expect.objectContaining({ status: 'completed' }));
+    expect(authCore.onOAuthCallback).toHaveBeenLastCalledWith(expect.objectContaining({
+      verifiedRcAccountId: 'rc-account-1',
+      isFromMCP: true,
+    }));
 
     authCore.onOAuthCallback.mockResolvedValueOnce({
       userInfo: null,
@@ -766,6 +784,27 @@ describe('Core router broad route coverage', () => {
     expect((await request(app).get('/custom/contact/search').query({ ...authQuery(), name: 'Alice' })).body.contact).toEqual([{ id: 'contact-3' }]);
   });
 
+  test('serves contact widgets for the matched contacts', async () => {
+    contactCore.getContactWidget.mockResolvedValue({
+      successful: true,
+      widgets: [{ contactId: '1', widget: { schema: { type: 'object', properties: {} } } }],
+    });
+
+    const response = await request(app).post('/contact/widget').query(authQuery()).send({ phoneNumber: '+1555', contacts: [{ id: '1' }] });
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      successful: true,
+      widgets: [{ contactId: '1', widget: { schema: { type: 'object', properties: {} } } }],
+    });
+    expect(contactCore.getContactWidget).toHaveBeenCalledWith(expect.objectContaining({ phoneNumber: '+1555', contacts: [{ id: '1' }] }));
+    expect((await request(app).post('/contact/widget').query(authQuery()).send({ phoneNumber: '+1555' })).status).toBe(400);
+    expect((await request(app).post('/contact/widget').send({ phoneNumber: '+1555', contacts: [] })).status).toBe(400);
+
+    contactCore.getContactWidget.mockResolvedValue({ successful: false, returnMessage: { message: 'expired' }, isRevokeUserSession: true });
+    expect((await request(app).post('/contact/widget').query(authQuery()).send({ phoneNumber: '+1555', contacts: [] })).status).not.toBe(200);
+  });
+
   test('serves appointment list, create, update, status, refresh, confirm, and cancel routes', async () => {
     const listResponse = await request(app).get('/appointments').query(authQuery());
     expect(() => AppointmentListResponseSchema.parse(listResponse.body)).not.toThrow();
@@ -807,6 +846,40 @@ describe('Core router broad route coverage', () => {
     expect(() => AppointmentActionResponseSchema.parse(cancelResponse.body)).not.toThrow();
   });
 
+  test.each([true, false])('forwards client appointment status and full contact references (wrapped: %s)', async (wrapped) => {
+    const payload = {
+      title: 'SushilTest11127', summary: 'Test', startTimeUtc: '2026-10-26T12:39:00.000Z',
+      durationMinutes: 60, status: 'scheduled',
+      contacts: [{ id: '2288275906', type: 'contact', name: 'Sushiltest Contactname', phone: '+14155551234', additionalInfo: {} }],
+    };
+    const response = await request(app).post('/appointments').query(authQuery()).send(wrapped ? { payload } : payload);
+    expect(response.status).toBe(200);
+    expect(response.body.successful).toBe(true);
+    expect(appointmentCore.createAppointment).toHaveBeenCalledWith({ platform: 'testCRM', userId: 'user-1', payload });
+  });
+
+  test.each([true, false])('forwards UUID contact IDs unchanged on appointment create and update (wrapped: %s)', async (wrapped) => {
+    const contacts = [{ id: 'a523aa6f-2de3-40bb-a00e-cf58ada3672b' }];
+    const payload = {
+      title: 'test', summary: 'testtest', startTimeUtc: '2026-10-28T13:05:00.000Z',
+      durationMinutes: 60, status: 'scheduled', contacts,
+    };
+    const createResponse = await request(app).post('/appointments').query(authQuery())
+      .send(wrapped ? { payload } : payload);
+    expect(createResponse.status).toBe(200);
+    expect(createResponse.body.successful).toBe(true);
+    expect(appointmentCore.createAppointment).toHaveBeenCalledWith({ platform: 'testCRM', userId: 'user-1', payload });
+
+    const patch = { contacts };
+    const updateResponse = await request(app).patch('/appointments/appt-2').query(authQuery())
+      .send(wrapped ? { patch } : patch);
+    expect(updateResponse.status).toBe(200);
+    expect(updateResponse.body.successful).toBe(true);
+    expect(appointmentCore.updateAppointment).toHaveBeenCalledWith({
+      platform: 'testCRM', userId: 'user-1', appointmentId: 'appt-2', patchBody: patch,
+    });
+  });
+
   test('rejects malformed appointment request bodies before invoking connectors', async () => {
     appointmentCore.listAppointments.mockClear();
     appointmentCore.createAppointment.mockClear();
@@ -823,8 +896,12 @@ describe('Core router broad route coverage', () => {
       await request(app).post('/appointments').query(authQuery()).send({ arbitrary: true }),
       await request(app).post('/appointments').query(authQuery()).send({
         ...appointmentCreateBody(),
-        payload: { ...appointmentCreateBody().payload, status: 'scheduled' },
+        payload: { ...appointmentCreateBody().payload, status: 123 },
       }),
+      await request(app).post('/appointments').query(authQuery()).send({
+        payload: { ...appointmentCreateBody().payload, contacts: [{ id: '   ' }] },
+      }),
+      await request(app).patch('/appointments/appt-2').query(authQuery()).send({ patch: { contacts: [{ id: 0 }] } }),
       await request(app).patch('/appointments/appt-2').query(authQuery()).send({ patch: 'bad' }),
       await request(app).patch('/appointments/appt-2').query(authQuery()).send({ patch: {} }),
       await request(app).patch('/appointments/appt-2').query(authQuery()).send({ patch: { location: 'Zoom' } }),
@@ -920,6 +997,63 @@ describe('Core router broad route coverage', () => {
       returnMessage: null,
     });
     expect(() => MessageLogResponseSchema.parse(alreadyLoggedResponse.body)).not.toThrow();
+
+    const messageLogMatchResponse = await request(app)
+      .post('/messageLog/match')
+      .query(authQuery())
+      .send({ conversationId: 'conv-1', messageIds: ['msg-1', 'msg-2'] });
+    expect(messageLogMatchResponse.body).toEqual({
+      successful: true,
+      logs: [{ messageId: 'msg-1', matched: true, logId: 'crm-msg-1' }],
+      messageLogs: { 'msg-1': 'crm-msg-1' },
+    });
+    expect(logCore.getMessageLog).toHaveBeenCalledWith({
+      userId: 'user-1',
+      platform: 'testCRM',
+      conversationId: 'conv-1',
+      messageIds: ['msg-1', 'msg-2'],
+    });
+  });
+
+  test('matches message logs by conversation only and handles edge-case match requests', async () => {
+    logCore.getMessageLog.mockResolvedValueOnce({
+      successful: true,
+      logs: [],
+      messageLogs: {},
+    });
+    const conversationOnly = await request(app)
+      .post('/messageLog/match')
+      .query(authQuery())
+      .set('is-debug', 'true')
+      .send({ conversationId: 'conv-1' });
+    expect(conversationOnly.status).toBe(200);
+    expect(conversationOnly.body._debug.traces).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        methodName: 'matchMessageLog:start',
+        data: expect.objectContaining({ conversationId: 'conv-1' }),
+      }),
+    ]));
+
+    // Without a body parser `req.body` stays undefined.
+    const appWithoutBodyParser = express();
+    appWithoutBodyParser.use('/', createCoreRouter());
+    const emptyBody = await request(appWithoutBodyParser).post('/messageLog/match').query(authQuery());
+    expect(emptyBody.status).toBe(400);
+    expect(emptyBody.body.returnMessage).toEqual(expect.objectContaining({
+      message: 'Invalid message log match request',
+    }));
+
+    logCore.getMessageLog.mockRejectedValueOnce(new Error('lookup crashed'));
+    const unexpectedError = await request(app)
+      .post('/messageLog/match')
+      .query(authQuery())
+      .send({ conversationId: 'conv-1', messageIds: ['msg-1'] });
+    expect(unexpectedError.status).toBe(400);
+    expect(analytics.track).toHaveBeenLastCalledWith(expect.objectContaining({
+      interfaceName: 'matchMessageLog',
+      success: false,
+      extras: expect.objectContaining({ statusCode: 'unknown' }),
+    }));
   });
 
   test('wraps representative route responses with debug trace data', async () => {
@@ -967,8 +1101,9 @@ describe('Core router broad route coverage', () => {
     await expectDebugResponse(request(app).patch('/callLog').query(authQuery()).send({ accountId: 'acc' }));
     await expectDebugResponse(request(app).put('/callDisposition').query(authQuery()).send({ sessionId: 's1' }));
     await expectDebugResponse(request(app).post('/messageLog').query(authQuery()).send({ messages: [] }));
+    await expectDebugResponse(request(app).post('/messageLog/match').query(authQuery()).send({ conversationId: 'conv-1', messageIds: ['msg-1'] }));
     await expectDebugResponse(request(app).get('/custom/contact/search').query({ ...authQuery(), name: 'Alice' }));
-    await expectDebugResponse(request(app).get('/ringcentral/admin/report').query(authQuery()));
+    await expectDebugResponse(request(app).get('/ringcentral/admin/report').set('X-RC-Access-Token', 'rc-token').query(authQuery()));
     await expectDebugResponse(request(app).get('/ringcentral/admin/userReport').query({ ...authQuery(), rcExtensionId: 'ext-1' }));
     await expectDebugResponse(request(app).get('/debug/report/url').query(authQuery()));
   });
@@ -982,6 +1117,10 @@ describe('Core router broad route coverage', () => {
       .set('X-RC-Access-Token', 'Bearer rc-header-token')
       .set('X-Forwarded-For', '10.0.0.4,203.0.113.10')
       .set('User-Agent', 'Route Test Agent')
+      .set('rc-extension-id', 'legacy-extension')
+      .set('rc-account-id', 'legacy-account')
+      .set('rc-analytics-extension-id', '101')
+      .set('rc-analytics-account-id', '900')
       .set('developer-author-name', 'Route Tester')
       .send({ contactId: 'contact-1' });
 
@@ -996,12 +1135,16 @@ describe('Core router broad route coverage', () => {
       ip: '203.0.113.10',
       userAgent: 'Route Test Agent',
       author: 'Route Tester',
+      accountId: 'legacy-account',
+      extensionId: 'legacy-extension',
+      rcAccountIdRaw: '900',
+      rcExtensionIdRaw: '101',
       success: true
     }));
   });
 
   test('serves RingCentral report, callback, debug, and plugin routes', async () => {
-    expect((await request(app).get('/ringcentral/admin/report').query({ ...authQuery(), timezone: 'UTC' })).body).toEqual({ rows: [{ id: 'admin-row' }] });
+    expect((await request(app).get('/ringcentral/admin/report').set('X-RC-Access-Token', 'rc-token').query({ ...authQuery(), timezone: 'UTC' })).body).toEqual({ rows: [{ id: 'admin-row' }] });
     expect((await request(app).get('/ringcentral/admin/userReport').query({ ...authQuery(), rcExtensionId: 'ext-1' })).body).toEqual({ rows: [{ id: 'user-row' }] });
     await expect(request(app).get('/ringcentral/oauth/callback').query({ ...authQuery(), code: 'rc-code' })).resolves.toMatchObject({ status: 200 });
     const debugReportResponse = await request(app).get('/debug/report/url').query(authQuery());
@@ -1011,6 +1154,24 @@ describe('Core router broad route coverage', () => {
     await expect(request(app).post('/plugin/register').query({ rcAccessToken: 'rc-token' }).send({ pluginId: 'p1', rcAccountId: 'rc-account-1' })).resolves.toMatchObject({ status: 200 });
     await expect(request(app).delete('/plugin/unregister').query({ rcAccessToken: 'rc-token', pluginId: 'p1', rcAccountId: 'rc-account-1' })).resolves.toMatchObject({ status: 200 });
     expect((await request(app).get('/plugin/licenseStatus').query({ ...authQuery(), rcAccountId: 'rc-account-1', pluginId: 'p1' })).body).toEqual({ licenseStatus: true });
+  });
+
+  test('denies account reports without a RingCentral token even with a valid App Connect JWT', async () => {
+    await expect(request(app).get('/ringcentral/admin/report').query(authQuery()))
+      .resolves.toMatchObject({ status: 401 });
+    expect(adminCore.validateAdminRole).not.toHaveBeenCalled();
+    expect(adminCore.getAdminReport).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['regular account member', false, 'rc-account-1'],
+    ['administrator of a different account', true, 'other-account'],
+  ])('denies account reports to a %s before loading the report', async (_label, isValidated, rcAccountId) => {
+    adminCore.validateAdminRole.mockResolvedValueOnce({ isValidated, rcAccountId });
+    await expect(request(app).get('/ringcentral/admin/report').set('X-RC-Access-Token', 'rc-token').query(authQuery()))
+      .resolves.toMatchObject({ status: 403 });
+    expect(adminCore.validateAdminRole).toHaveBeenCalledWith({ rcAccessToken: 'rc-token' });
+    expect(adminCore.getAdminReport).not.toHaveBeenCalled();
   });
 
   test('rejects protected routes when JWT token is missing', async () => {
@@ -1042,6 +1203,7 @@ describe('Core router broad route coverage', () => {
       ['patch', '/callLog', { accountId: 'acc' }],
       ['put', '/callDisposition', { sessionId: 's1' }],
       ['post', '/messageLog', { messages: [] }],
+      ['post', '/messageLog/match', { conversationId: 'conv-1', messageIds: ['msg-1'] }],
       ['post', '/calldown', { contactId: 'c1' }],
       ['get', '/calldown'],
       ['delete', '/calldown/item-1'],
@@ -1073,6 +1235,7 @@ describe('Core router broad route coverage', () => {
     await expect(request(app).post('/apiKeyLogin').send({ apiKey: 'api-key' })).resolves.toMatchObject({ status: 400 });
     await expect(request(app).post('/appointments/appt-2/status').query(authQuery()).send({})).resolves.toMatchObject({ status: 400 });
     await expect(request(app).delete('/admin/managedOAuth/account').query({ rcAccessToken: 'rc-token' })).resolves.toMatchObject({ status: 400 });
+    await expect(request(app).post('/messageLog/match').query(authQuery()).send({ messageIds: ['msg-1'] })).resolves.toMatchObject({ status: 400 });
   });
 
   test('rejects protected routes when JWT is invalid', async () => {
@@ -1102,6 +1265,7 @@ describe('Core router broad route coverage', () => {
     await expectInvalidJwt(() => request(app).patch('/callLog').query({ jwtToken: 'bad' }).send({}));
     await expectInvalidJwt(() => request(app).put('/callDisposition').query({ jwtToken: 'bad' }).send({ sessionId: 's1' }), 'Invalid JWT token');
     await expectInvalidJwt(() => request(app).post('/messageLog').query({ jwtToken: 'bad' }).send({ messages: [] }));
+    await expectInvalidJwt(() => request(app).post('/messageLog/match').query({ jwtToken: 'bad' }).send({ conversationId: 'conv-1', messageIds: ['msg-1'] }));
     await expectInvalidJwt(() => request(app).get('/custom/contact/search').query({ jwtToken: 'bad', name: 'Alice' }), 'Invalid JWT token');
     await expectInvalidJwt(() => request(app).get('/accountData').query({ jwtToken: 'bad', keys: 'activityTypes' }));
   });
@@ -1181,6 +1345,50 @@ describe('Core router broad route coverage', () => {
       isRevokeUserSession: true,
     });
     expect((await request(app).post('/contact').query(authQuery()).send({ phoneNumber: '+1555' })).status).toBe(401);
+  });
+
+  test('forwards an invalid-session errorCode on the in-band 200 failures', async () => {
+    // The routes rebuild their response payload field by field, so a handler-supplied errorCode is
+    // dropped unless the route forwards it. Status stays 200 so existing clients are unaffected.
+    contactCore.findContact.mockResolvedValueOnce({
+      successful: false,
+      returnMessage: { messageType: 'warning', message: 'Contact not found' },
+      errorCode: 'CRM_SESSION_INVALID',
+    });
+    await expect(
+      request(app).get('/contact').query({ ...authQuery(), phoneNumber: '+1555' })
+    ).resolves.toMatchObject({
+      status: 200,
+      body: expect.objectContaining({ successful: false, errorCode: 'CRM_SESSION_INVALID' }),
+    });
+
+    logCore.getCallLog.mockResolvedValueOnce({
+      successful: false,
+      returnMessage: { messageType: 'warning', message: 'Contact not found' },
+      errorCode: 'CRM_SESSION_INVALID',
+    });
+    await expect(request(app).get('/callLog').query(authQuery())).resolves.toMatchObject({
+      status: 200,
+      body: expect.objectContaining({ successful: false, errorCode: 'CRM_SESSION_INVALID' }),
+    });
+  });
+
+  test('omits errorCode entirely when the handler did not set one', async () => {
+    contactCore.findContact.mockResolvedValueOnce({
+      successful: true,
+      returnMessage: null,
+      contact: [],
+    });
+    const contactResponse = await request(app)
+      .get('/contact')
+      .query({ ...authQuery(), phoneNumber: '+1555' });
+    expect(contactResponse.status).toBe(200);
+    expect(contactResponse.body).not.toHaveProperty('errorCode');
+
+    logCore.getCallLog.mockResolvedValueOnce({ successful: true, logs: [], returnMessage: null });
+    const callLogResponse = await request(app).get('/callLog').query(authQuery());
+    expect(callLogResponse.status).toBe(200);
+    expect(callLogResponse.body).not.toHaveProperty('errorCode');
   });
 
   test('returns 401 when appointment handlers request session revocation', async () => {
@@ -1417,6 +1625,9 @@ describe('Core router broad route coverage', () => {
     logCore.createMessageLog.mockRejectedValueOnce({ response: { status: 500 }, message: 'message failed' });
     await expect(request(app).post('/messageLog').query(authQuery()).send({ messages: [] })).resolves.toMatchObject({ status: 400 });
 
+    logCore.getMessageLog.mockRejectedValueOnce({ response: { status: 500 }, message: 'message match failed' });
+    await expect(request(app).post('/messageLog/match').query(authQuery()).send({ conversationId: 'conv-1', messageIds: ['msg-1'] })).resolves.toMatchObject({ status: 400 });
+
     calldown.list.mockRejectedValueOnce({ response: { status: 500 }, message: 'calldown failed' });
     await expect(request(app).get('/calldown').query(authQuery())).resolves.toMatchObject({ status: 400 });
 
@@ -1443,7 +1654,7 @@ describe('Core router broad route coverage', () => {
     adminCore.validateAdminRole.mockResolvedValueOnce({ isValidated: false, rcAccountId: 'rc-account-1' });
     await expect(request(app).post('/plugin/register').query({ rcAccessToken: 'rc-token' }).send({ pluginId: 'p1', rcAccountId: 'rc-account-1' })).resolves.toMatchObject({ status: 403 });
 
-    adminCore.validateAdminRole.mockResolvedValueOnce({ isValidated: true, rcAccountId: 'different-account' });
+    adminCore.validateAdminRole.mockResolvedValueOnce({ isValidated: true, rcAccountId: '' });
     await expect(request(app).post('/plugin/register').query({ rcAccessToken: 'rc-token' }).send({ pluginId: 'p1', rcAccountId: 'rc-account-1' })).resolves.toMatchObject({ status: 403 });
 
     pluginCore.registerPluginAccount.mockRejectedValueOnce(new Error('register failed'));
@@ -1455,7 +1666,7 @@ describe('Core router broad route coverage', () => {
     adminCore.validateAdminRole.mockResolvedValueOnce({ isValidated: false, rcAccountId: 'rc-account-1' });
     await expect(request(app).delete('/plugin/unregister').query({ rcAccessToken: 'rc-token', pluginId: 'p1', rcAccountId: 'rc-account-1' })).resolves.toMatchObject({ status: 403 });
 
-    adminCore.validateAdminRole.mockResolvedValueOnce({ isValidated: true, rcAccountId: 'different-account' });
+    adminCore.validateAdminRole.mockResolvedValueOnce({ isValidated: true, rcAccountId: '' });
     await expect(request(app).delete('/plugin/unregister').query({ rcAccessToken: 'rc-token', pluginId: 'p1', rcAccountId: 'rc-account-1' })).resolves.toMatchObject({ status: 403 });
 
     pluginCore.unregisterPluginAccount.mockRejectedValueOnce(new Error('unregister failed'));

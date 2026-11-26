@@ -1,4 +1,7 @@
 // @ts-check
+import type { Transaction } from 'sequelize';
+import type { SaveUserInfoParams, ValidateApiKeyUserSave } from '../types';
+
 /** @typedef {import('../types').ApiKeyLoginParams} ApiKeyLoginParams */
 /** @typedef {import('../types').AuthHandlerResult} AuthHandlerResult */
 /** @typedef {import('../types').AuthValidationParams} AuthValidationParams */
@@ -6,7 +9,6 @@
 /** @typedef {import('../types').LicenseStatusParams} LicenseStatusParams */
 /** @typedef {import('../types').OAuthCallbackParams} OAuthCallbackParams */
 /** @typedef {import('../types').RingcentralOAuthCallbackParams} RingcentralOAuthCallbackParams */
-/** @typedef {import('../types').SaveUserInfoParams} SaveUserInfoParams */
 
 const oauth = /** @type {any} */ (require('../lib/oauth'));
 const { UserModel: UserModelImport } = require('../models/userModel');
@@ -22,12 +24,13 @@ const { handleDatabaseError } = require('../lib/errorHandler');
 const managedAuthCore = /** @type {any} */ (require('./managedAuth'));
 const managedOAuthCore = /** @type {any} */ (require('./managedOAuth'));
 const { getHashValue } = require('../lib/util');
+const logger = require('../lib/logger');
 
 /**
  * @param {OAuthCallbackParams} params
  * @returns {Promise<AuthHandlerResult>}
  */
-async function onOAuthCallback({ platform, hostname, tokenUrl, query, hashedRcExtensionId, isFromMCP = false }) {
+async function onOAuthCallback({ platform, hostname, tokenUrl, query, verifiedRcAccountId, hashedRcExtensionId, isFromMCP = false }) {
     const callbackUri = query.callbackUri;
     const apiUrl = query.apiUrl;
     const username = query.username;
@@ -39,18 +42,47 @@ async function onOAuthCallback({ platform, hostname, tokenUrl, query, hashedRcEx
         proxyConfig = await Connector.getProxyConfig(proxyId);
     }
     let managedOAuthSource = null;
-    let oauthInfo = null;
-    if (query.rcAccountId) {
+    let managedOAuthValues = null;
+    // The MCP widget starts the CRM flow with the connector's own OAuth client.
+    if (verifiedRcAccountId && !isFromMCP) {
         const managedOAuthResult = await managedOAuthCore.resolveManagedOAuthInfo({
-            rcAccountId: query.rcAccountId,
+            rcAccountId: verifiedRcAccountId,
             platform
         });
         managedOAuthSource = managedOAuthResult.source;
-        oauthInfo = managedOAuthResult.oauthInfo;
+        managedOAuthValues = managedOAuthResult.oauthInfo;
     }
-    if (!oauthInfo) {
-        oauthInfo = await platformModule.getOauthInfo({ tokenUrl, hostname, rcAccountId: query.rcAccountId, proxyId, proxyConfig, userEmail, isFromMCP });
+    // Connector-level OAuth info (e.g. proxy config) is always loaded so that non-credential
+    // settings such as tokenEndpointAuthMethod stay in effect. Admin managed OAuth values
+    // (credentials, endpoints, hostname) are layered on top and take precedence.
+    let connectorOauthInfo = null;
+    if (managedOAuthValues) {
+        try {
+            connectorOauthInfo = await platformModule.getOauthInfo({
+                tokenUrl,
+                hostname: managedOAuthValues.hostname ?? hostname,
+                rcAccountId: verifiedRcAccountId,
+                proxyId,
+                proxyConfig,
+                userEmail,
+                isFromMCP
+            });
+        }
+        catch (error) {
+            logger.warn('Failed to load connector OAuth info while managed OAuth is configured, using managed values only', { platform, stack: error.stack });
+        }
+        if (connectorOauthInfo?.failMessage) {
+            // Managed OAuth supplies the required values; a connector-level failure must not block it
+            connectorOauthInfo = { ...connectorOauthInfo };
+            delete connectorOauthInfo.failMessage;
+        }
     }
+    else {
+        connectorOauthInfo = await platformModule.getOauthInfo({ tokenUrl, hostname, rcAccountId: verifiedRcAccountId, proxyId, proxyConfig, userEmail, isFromMCP });
+    }
+    const oauthInfo = managedOAuthValues
+        ? { ...(connectorOauthInfo ?? {}), ...managedOAuthValues }
+        : connectorOauthInfo;
     const resolvedHostname = oauthInfo?.hostname ?? hostname;
     const resolvedTokenUrl = oauthInfo?.accessTokenUri ?? tokenUrl;
     if (oauthInfo.failMessage) {
@@ -66,10 +98,21 @@ async function onOAuthCallback({ platform, hostname, tokenUrl, query, hashedRcEx
     // Some platforms require different oauth queries, this won't affect normal OAuth process unless CRM module implements getOverridingOAuthOption() method
     let overridingOAuthOption = null;
     if (platformModule.getOverridingOAuthOption != null) {
-        const code = new URL(callbackUri).searchParams.get('code');
-        overridingOAuthOption = platformModule.getOverridingOAuthOption({ code, oauthInfo });
+        const callbackParams = new URL(callbackUri).searchParams;
+        const code = callbackParams.get('code');
+        const state = callbackParams.get('state');
+        overridingOAuthOption = platformModule.getOverridingOAuthOption({
+            code,
+            oauthInfo,
+            ...(state ? { state } : {})
+        });
     }
-    const oauthApp = oauth.getOAuthApp(oauthInfo);
+    let oauthApp = oauth.getOAuthApp(oauthInfo);
+    // Bullhorn's token endpoint can answer the code exchange POST with a 307/308 redirect, which the default
+    // client-oauth2 transport cannot follow ("Body is destroyed"), so use a redirect-following request for it.
+    if (platform === 'bullhorn') {
+        oauthApp = oauth.useRedirectFollowingRequest(oauthApp);
+    }
     const { accessToken, refreshToken, expires, data } = await oauthApp.code.getToken(callbackUri, overridingOAuthOption);
     const authHeader = `Bearer ${accessToken}`;
     const { successful, platformUserInfo, returnMessage } = await platformModule.getUserInfo({ authHeader, tokenUrl: resolvedTokenUrl, apiUrl, hostname: resolvedHostname, platform, username, callbackUri, query, proxyId, proxyConfig, userEmail, data });
@@ -86,7 +129,7 @@ async function onOAuthCallback({ platform, hostname, tokenUrl, query, hashedRcEx
         }
         let userInfo = null;
         try {
-            userInfo = await saveUserInfo({
+            const saveResult = await saveUserInfo({
                 platformUserInfo,
                 platform,
                 tokenUrl: resolvedTokenUrl,
@@ -96,10 +139,19 @@ async function onOAuthCallback({ platform, hostname, tokenUrl, query, hashedRcEx
                 accessToken,
                 refreshToken,
                 tokenExpiry: isNaN(expires) ? null : expires,
-                rcAccountId: query?.rcAccountId,
+                rcAccountId: verifiedRcAccountId,
                 hashedRcExtensionId,
                 proxyId
-            });
+            }, verifiedRcAccountId ? ({ existingUser }) => {
+                if (existingUser?.rcAccountId && existingUser.rcAccountId !== verifiedRcAccountId) {
+                    return {
+                        messageType: 'warning',
+                        message: 'This CRM connection belongs to another RingCentral account.'
+                    };
+                }
+            } : undefined);
+            if (!saveResult.userInfo) return saveResult;
+            userInfo = saveResult.userInfo;
         }
         catch (error) {
             return {
@@ -112,7 +164,7 @@ async function onOAuthCallback({ platform, hostname, tokenUrl, query, hashedRcEx
         }
         if (managedOAuthSource === 'pending') {
             await managedOAuthCore.migratePendingManagedOAuth({
-                rcAccountId: query.rcAccountId,
+                rcAccountId: verifiedRcAccountId,
                 platform
             });
         }
@@ -135,6 +187,11 @@ async function onOAuthCallback({ platform, hostname, tokenUrl, query, hashedRcEx
  */
 async function onApiKeyLogin({ platform, hostname, apiKey, proxyId, rcAccountId, rcExtensionId, devRcAccountId, connectorId, isPrivate, canPersistManagedAuth = false, hashedRcExtensionId, additionalInfo }) {
     const platformModule = connectorRegistry.getConnector(platform);
+    const loginDenial = await platformModule.validateApiKeyLogin?.({ rcAccountId, rcExtensionId });
+    if (loginDenial) {
+        return { userInfo: null, returnMessage: loginDenial };
+    }
+    const validateUserSave = platformModule.validateApiKeyUserSave?.bind(platformModule);
     let resolvedAdditionalInfo = {
         ...(additionalInfo ?? {})
     };
@@ -184,10 +241,12 @@ async function onApiKeyLogin({ platform, hostname, apiKey, proxyId, rcAccountId,
         proxyId
     });
     if (successful) {
-        await managedAuthCore.clearManagedAuthLoginFailure({ rcAccountId, platform, rcExtensionId });
+        if (!validateUserSave) {
+            await managedAuthCore.clearManagedAuthLoginFailure({ rcAccountId, platform, rcExtensionId });
+        }
         let userInfo = null;
         try {
-            userInfo = await saveUserInfo({
+            const saveResult = await saveUserInfo({
                 platformUserInfo,
                 platform,
                 hostname,
@@ -195,13 +254,20 @@ async function onApiKeyLogin({ platform, hostname, apiKey, proxyId, rcAccountId,
                 hashedRcExtensionId,
                 rcAccountId,
                 accessToken: platformUserInfo.overridingApiKey ?? resolvedApiKey
-            });
+            }, validateUserSave);
+            if (!saveResult.userInfo) {
+                return saveResult;
+            }
+            userInfo = saveResult.userInfo;
         }
         catch (error) {
             return {
                 userInfo: null,
                 ...handleDatabaseError(error, 'Error saving user info')
             };
+        }
+        if (validateUserSave) {
+            await managedAuthCore.clearManagedAuthLoginFailure({ rcAccountId, platform, rcExtensionId });
         }
         if (platformModule.postSaveUserInfo) {
             userInfo = await platformModule.postSaveUserInfo({ userInfo });
@@ -243,18 +309,28 @@ async function onApiKeyLogin({ platform, hostname, apiKey, proxyId, rcAccountId,
     }
 }
 
-/**
- * @param {SaveUserInfoParams} params
- * @returns {Promise<unknown>}
- */
-async function saveUserInfo({ platformUserInfo, platform, hostname, accessToken, refreshToken, tokenExpiry, rcAccountId, hashedRcExtensionId, proxyId }: any) {
+async function saveUserInfo(params: SaveUserInfoParams, validateUserSave?: ValidateApiKeyUserSave) {
+    if (validateUserSave) {
+        return UserModel.sequelize.transaction((transaction: Transaction) => persistUserInfo(params, validateUserSave, transaction));
+    }
+    return persistUserInfo(params);
+}
+
+async function persistUserInfo({ platformUserInfo, platform, hostname, accessToken, refreshToken, tokenExpiry, rcAccountId, hashedRcExtensionId, proxyId }: SaveUserInfoParams, validateUserSave?: ValidateApiKeyUserSave, transaction?: Transaction) {
     const id = platformUserInfo.id;
     const name = platformUserInfo.name;
-    const existingUser = await UserModel.findByPk(id);
+    const existingUser = transaction
+        ? await UserModel.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE })
+        : await UserModel.findByPk(id);
+    const saveDenial = await validateUserSave?.({ existingUser, platformUserInfo, rcAccountId, accessToken });
+    if (saveDenial) {
+        return { userInfo: null, returnMessage: saveDenial };
+    }
     const timezoneName = platformUserInfo.timezoneName;
     const timezoneOffset = platformUserInfo.timezoneOffset;
     const platformAdditionalInfo = platformUserInfo.platformAdditionalInfo || {};
     platformAdditionalInfo.proxyId = proxyId;
+    const writeOptions = transaction ? [{ transaction }] : [];
     if (existingUser) {
         await existingUser.update(
             {
@@ -265,13 +341,14 @@ async function saveUserInfo({ platformUserInfo, platform, hostname, accessToken,
                 accessToken,
                 refreshToken,
                 tokenExpiry,
-                rcAccountId,
-                hashedRcExtensionId,
+                ...(rcAccountId !== undefined ? { rcAccountId } : {}),
+                ...(hashedRcExtensionId !== undefined ? { hashedRcExtensionId } : {}),
                 platformAdditionalInfo: {
                     ...existingUser.platformAdditionalInfo, // keep existing platformAdditionalInfo
                     ...platformAdditionalInfo,
                 }
-            }
+            },
+            ...writeOptions
         );
     }
     else {
@@ -288,12 +365,9 @@ async function saveUserInfo({ platformUserInfo, platform, hostname, accessToken,
             hashedRcExtensionId,
             platformAdditionalInfo,
             userSettings: {}
-        });
+        }, ...writeOptions);
     }
-    return {
-        id,
-        name
-    };
+    return { userInfo: { id, name } };
 }
 
 /**
