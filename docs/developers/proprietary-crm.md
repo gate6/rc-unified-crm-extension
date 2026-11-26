@@ -2,21 +2,6 @@
 
 App Connect can integrate with commercial, vertical, or proprietary CRMs when the CRM exposes enough API surface for contact lookup and communication logging.
 
-<div class="bld-cta" markdown>
-<div markdown>
-
-**Let Claude assess it for you**
-{: .bld-cta__title }
-
-Hand the `appconnect-readiness` skill your CRM's OpenAPI spec (or its docs) and it checks the surface below automatically, returning a structured report instead of a manual read-through.
-{: .bld-cta__desc }
-
-</div>
-
-[See the readiness skill →](claude-plugin.md#appconnect-readiness){ .bld-cta__btn }
-
-</div>
-
 ## Minimum API Surface
 
 | Capability | Why App Connect needs it |
@@ -34,7 +19,6 @@ Hand the `appconnect-readiness` skill your CRM's OpenAPI spec (or its docs) and 
 | Capability | Enables |
 | --- | --- |
 | Contact search by name | Manual search through `findContactWithName`. |
-| Contact widget | Read-only CRM details for matched contacts in the phone's side panel through `getContactWidget`. |
 | User list with emails | Server-side logging user mapping through `getUserList`. |
 | Related entities | Contact-dependent fields such as matters, deals, opportunities, cases, or jobs. |
 | Disposition/category update | `upsertCallDisposition` after a call log exists. |

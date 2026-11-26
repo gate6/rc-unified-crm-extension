@@ -14,21 +14,6 @@ There are two extension types:
 | Connector | Connect App Connect to a CRM or system of record. Connectors authenticate users, find contacts, create contacts, and log calls/messages. | [Connector quick start](getting-started.md) |
 | Plugin | Process logging payloads before or alongside connector logging. Plugins can enrich data, transform payloads, or perform side effects. | [Plugin guide](plugins/index.md) |
 
-<div class="bld-cta" markdown>
-<div markdown>
-
-**Build a connector in a couple hours using our Claude skill**
-{: .bld-cta__title }
-
-The App Connect Claude Plugin scaffolds, wires up, and tests a connector for you — auth, contact matching, call logging, and deploy included.
-{: .bld-cta__desc }
-
-</div>
-
-[Get the Claude Plugin →](claude-plugin.md){ .bld-cta__btn }
-
-</div>
-
 ## Connector Architecture
 
 A connector has two parts:
@@ -40,7 +25,7 @@ A connector has two parts:
 
 The shared runtime in `@app-connect/core` handles HTTP routes, user persistence, token refresh, managed auth, server-side logging orchestration, contact caching, plugins, logging composition, and optional MCP/appointment surfaces. Your connector code supplies CRM-specific behavior.
 
-![Connector architecture diagram](../img/flow-architecture.png){ .mw-350 }
+![Connector architecture diagram](../img/architecture.png){ .mw-350 }
 
 ## Connector Modes
 
@@ -70,8 +55,6 @@ App Connect builds on RingCentral Embeddable and supplies:
 
 - [Manifest](manifest.md)
 - [Authorization](auth.md)
-- [Server API reference](server-api/index.md)
-- [Download server OpenAPI spec](downloads/crm-server-openapi-public.json)
 - [Connector interfaces](interfaces/index.md)
 - [Proxy connector](proxy-connector.md)
 - [Logging calls](logging-calls.md)

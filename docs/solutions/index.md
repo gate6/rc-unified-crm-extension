@@ -2,9 +2,7 @@
 
 <div class="solution-header" markdown>
 
-<p class="solution-header__eyebrow">Solutions overview</p>
-
-### <span class="solution-header__lead">One Extension.</span> <span class="solution-header__punch">Infinite Possibilities.</span>
+### One Extension. Infinite Possibilities.
 
 RingCentral App Connect isn't just a dialer; it is a high-performance integration framework designed to bridge the gap between your conversations and your business data. Whether you are looking to accelerate sales, automate data entry, or gain deep AI insights, we have a solution built for your workflow.
 
@@ -73,16 +71,6 @@ RingCentral App Connect isn't just a dialer; it is a high-performance integratio
 	
     [Learn about Custom Integrations](integrations.md)
 
--   __Legal Practice Management__
-
-    ---
-
-    Tie every client call and text to the right matter automatically. Purpose-built connectors for Clio and Smokeball keep billable time accurate and matter files complete without manual entry.
-
-    ---
-
-    [Learn about Legal](legal.md)
-
 </div>
 
 ## Why Leading Teams Choose App Connect
@@ -95,7 +83,7 @@ RingCentral App Connect isn't just a dialer; it is a high-performance integratio
 | Proprietary systems | App Connect provides a developer framework that makes it easy to integrate with proprietary systems that no one else supports. |
 
 ## Experience the Future of Integrated Communication
-App Connect brings advanced AI and management tools to the world's most flexible browser extension.
+[App Connect 2.0 is now in Beta](../2.0/index.md), bringing advanced AI and management tools to the world's most flexible browser extension.
 
 1. Discover: Identify the solution that matches your business goals.
 2. Connect: Integrate with your existing CRM or web app in seconds.

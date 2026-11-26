@@ -1,4 +1,7 @@
-# Freshdesk by Loyally
+# App Connect and Freshdesk
+
+!!! info "Requires App Connect 2.0"
+    This integration is only available in [App Connect 2.0](../2.0/index.md). Make sure you have the latest version installed before getting started.
 
 Freshdesk, the online customer engagement solution from Freshworks, lets you streamline your company's customer support using the customer service software and helps you to efficiently manage your customers as you scale. 
 
@@ -6,19 +9,11 @@ RingCentral supports Freshdesk via a trusted third-party vendor and Premium Part
 
 !!! money "As a third-party integration, the Freshdesk integration comes at an additional cost"
 
-## Setup and configuration
+## Install the extension
 
-### Sign up for Freshdesk
+If you have not already done so, begin by [installing App Connect](../getting-started.md) from the Chrome web store. 
 
-The Freshdesk integration is a paid, third-party integration provided by Loyally. Sign up to get started.
-
-[Purchase the Connector](https://buy.stripe.com/aFa28rdxj6zTeBv9CldUY0Y){ .md-button .md-button--primary }
-
-### Install the extension
-
-If you have not already done so, begin by [installing App Connect](https://chromewebstore.google.com/detail/ringcentral-app-connect-r/bgpkbcidaabaeioilooghlffdcmlimgk) from the Chrome web store. 
-
-### Connect to Freshdesk
+## Setup the extension
 
 Once the App Connect extension has been installed, follow these steps to setup and configure the extension for Freshdesk. 
 
@@ -28,7 +23,7 @@ Once the App Connect extension has been installed, follow these steps to setup a
 
 3. Navigate to the Settings screen in App Connect, and find the option labeled "Freshdesk."
 
-    ![Connect to Freshdesk](../img/crm-freshdesk-connect.png){ .mw-300 }
+    ![Connect to Freshdesk](../img/freshdesk-connect.png){ .mw-300 }
 
 4. Click the "Connect" button. 
 

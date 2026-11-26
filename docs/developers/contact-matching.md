@@ -8,7 +8,6 @@ Implement:
 
 - [`findContact`](interfaces/findContact.md)
 - [`findContactWithName`](interfaces/findContactWithName.md), optional manual search
-- [`getContactWidget`](interfaces/getContactWidget.md), optional read-only widget for the matched contacts, shown in the phone's side panel during a call
 - [`createContact`](interfaces/createContact.md), optional contact creation
 
 ## Phone Lookup

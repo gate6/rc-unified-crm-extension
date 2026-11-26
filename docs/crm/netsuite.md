@@ -1,19 +1,15 @@
-# NetSuite
+# Setting up App Connect for NetSuite
 
 NetSuite is a cloud-based business management software that helps organizations manage their financials, operations, and customer relationships.
 
 RingCentral's integration with NetSuite helps streamline communications with contacts, and helps staffing agents better support contacts through the entire sales order pipeline by helping to manage and store communication history for all contacts. 
-
-<iframe width="825" height="464" src="https://www.youtube.com/embed/yo4Q1Vj-sH4" title="App Connect for NetSuite - quick start" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
-
-## Setup and configuration
 
 !!! warning "Prerequisites"
     * The current version of the NetSuite integration requires NetSuite version 2024.1 or later. 
     * NetSuite users must have [REST Web Services](https://docs.oracle.com/en/cloud/saas/netsuite/ns-online-help/section_1544787084.html#Related-Topics) enabled. 
 	* NetSuite OneWorld license holders will need to manually add the "Subsidiaries" permission to the role they use to connect to NetSuite. 
 
-### Install the SuiteApp
+## Install the SuiteApp
 
 To begin using the NetSuite integration, users will first need to do the following:
 
@@ -27,11 +23,11 @@ If you see, "Not compatible" in place of an "Install" button, then you must be r
 
 Installing the app from the SuiteApp marketplace is a necessary step prior to installing the Chrome extension discussed below. 
 
-### Setup roles and permissions in NetSuite
+## Setup roles and permissions in NetSuite
 
 Upon installation of the SuiteApp, a role will be created automatically within your account called "RingCentral App Connect." This role has been specially tuned to contain the bare minimum number access level to fully operate the Chrome extension. You can see a detailed list of permissions below if you would like to incorporate these permissions into a custom role of your own. 
 
-#### NetSuite OneWorld instructions
+### NetSuite OneWorld instructions
 
 Upon installing the SuiteApp from the Marketplace, a new custom role named **"RingCentral App Connect"** will be automatically created in your account. If you are a OneWorld license holder, you will need to take these additional steps.
 
@@ -42,7 +38,7 @@ Use this cloned role when logging into and connecting App Connect to NetSuite.
 
 !!! info "The role is created by SuiteApp locked by default and cannot be edited. If you wish to make modifications, you may duplicate the role by clicking on 'Customize.'"
 
-#### Turn on REST web services
+### Turn on REST web services
 
 REST Web Services is default to be invisible. We'll need to turn on the feature so to make it selectable for roles. Here's how to do it:
 
@@ -50,7 +46,7 @@ REST Web Services is default to be invisible. We'll need to turn on the feature 
 2. Go to sub-tab, "SuiteCloud"
 3. Tick on "REST Web Services" and save
 
-#### Create role with required permissions
+### Create role with required permissions
 
 We recommend using the "RingCentral App Connect" role created for you when you install the SuiteApp. However, if you would like to create a custom role that includes the permissions necessary to allow this extension to operate fully, consult the table below. 
 
@@ -69,7 +65,6 @@ We recommend using the "RingCentral App Connect" role created for you when you i
 | Setup        | Log in using OAuth 2.0 Access Tokens | Full                        |
 | Setup        | REST Web Services                    | Full                        |
 | Setup        | User Access Tokens                   | Full                        |
-| Setup        | Customer Status                      | Full  (required for lead)                      |
 | Transactions | Sales Order                          | Full                        |
 | Transactions | Opportunity                          | Full                        |
 | Transactions | Find Transaction                     | View                        |
@@ -77,11 +72,13 @@ We recommend using the "RingCentral App Connect" role created for you when you i
 !!! note "Employees and Employee Record permissions"
     The Employees and Employee Record permissions are used for the [user mapping feature](../users/server-side-logging.md#activity-record-owner) used by server side call logging. If you have concerns about granting this permission, feel free to remove it and grant it only to the user who sets up server side call logging, typically an admin.
 
-### Install the Chrome/Edge extension
+## Install the Chrome/Edge extension
 
 If you have not already done so, begin by [installing App Connect](../getting-started.md) from the Chrome web store. 
 
-### Connect to NetSuite
+<iframe width="825" height="464" src="https://www.youtube.com/embed/yo4Q1Vj-sH4" title="App Connect for NetSuite - quick start" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
+
+## Setup the extension
 
 Once the extension has been installed, follow these steps to setup and configure the extension for NetSuite. 
 
@@ -91,7 +88,7 @@ Once the extension has been installed, follow these steps to setup and configure
 
 3. Navigate to the Settings screen in App Connect, and find the option labeled "Netsuite".
 
-    ![Connect to NetSuite](../img/crm-netsuite-connect.png){ .mw-200 }
+    ![Connect to NetSuite](../img/netsuite-connect.png){ .mw-200 }
 
 4. Click the "Connect" button. 
 
@@ -131,7 +128,7 @@ If you are experiencing a timeout issue during contact search, you can follow th
 * Under "Entities to search," limit your search to only those object types you want returned in your results.
 * Disable  "Sales Order logging" to prevents calls from being logged against sales orders.
 
-![NetSuite contact matching optimization](../img/crm-netsuite-optimization.png){ .mw-200 }
+![NetSuite contact matching optimization](../img/netsuite-optimization.png){ .mw-200 }
 
 ## Entity Search and Creation
 
@@ -207,41 +204,6 @@ You can optimize entity search performance and results by configuring the search
 
 !!! warning "Search Scope Consideration"
     Remember that Customer entity searches will return Leads and Prospects as well. If you need to distinguish between these subtypes, consider the entity creation type when reviewing search results.
-
-## Where call logs appear in NetSuite
-
-App Connect does **not** create NetSuite Messages, Tasks, or Cases for communications. Every logged call, SMS, fax, and voicemail is stored as a NetSuite **Phone Call** record.
-
-From App Connect, **Open in CRM** uses:
-
-`https://{your-netsuite-host}/app/crm/calendar/call.nl?id={logId}`
-
-You can also open Phone Calls from **Activities → Phone Calls**.
-
-Contact records opened from App Connect use:
-
-`https://{your-netsuite-host}/app/common/entity/{contactType}.nl?id={contactId}`
-
-`{contactType}` is `contact`, `custjob` (Customer), `vendor`, `lead`, or `prospect`.
-
-### What you can log against
-
-| Log against | NetSuite record | What App Connect creates | Where to find it |
-| --- | --- | --- | --- |
-| **Contact** | Contact (person) plus the related company | Phone Call with **Contact** and **Company** set. If the contact has no company, App Connect links **Placeholder company**. | Phone Call record. Contact → **Communication → Activities**. Related company → **Communication → Activities**. |
-| **Customer** | Customer | Phone Call with **Company** set to that customer. **Contact** is empty. | Phone Call record. Customer → **Communication → Activities**. |
-| **Lead** | Lead (customer subtype) | Same as Customer: Phone Call **Company** = that lead. | Lead record → **Communication → Activities**. |
-| **Prospect** | Prospect (customer subtype) | Same as Customer: Phone Call **Company** = that prospect. | Prospect record → **Communication → Activities**. |
-| **Vendor** | Vendor | Phone Call with **Company** set to that vendor. | Vendor → **Communication → Activities**. |
-| **Sales Order** (optional) | Sales Order | The same Phone Call, with **Transaction** set to the sales order. App Connect also creates a **User Note** on the sales order. | Enable **Sales Order logging** under Settings → NetSuite options, then pick the sales order on the log form. Find the call on the Phone Call. Find the note on the sales order **Activities → User Notes**. |
-| **Opportunity** (optional) | Opportunity | Same pattern as sales order. | Enable **Opportunity logging** under Settings → NetSuite options. Opportunity → **Activities → User Notes**. |
-
-Sales Order and Opportunity links are extra associations. The user still matches a Contact, Customer, Lead, Prospect, or Vendor first. Those pickers appear on the call log and message log forms only when the matching NetSuite option is enabled.
-
-App Connect does **not** log against Employees, Cases, custom records, or other transaction types (invoices, estimates, and similar).
-
-!!! tip "Long transcripts"
-    If the Phone Call message would exceed about 3,400 characters, App Connect truncates the body and attaches the full transcript as a file on the Phone Call. Open the Phone Call → **Communication** and open the attached file.
 
 ## Appointments
 

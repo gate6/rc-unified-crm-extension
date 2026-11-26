@@ -9,7 +9,7 @@ App Connect’s call logging system is designed to help users efficiently track 
 * **Automatic Call Logging** – Calls can be logged automatically based on user preferences and system configuration.
 * **Multi-Device Support** – Calls made or received on mobile devices, the RingCentral desktop app, or within App Connect itself are all logged automatically.
 * **Custom CRM Fields** – Adapt to your CRM’s specific requirements by ensuring the correct fields are completed for each logged call.
-* **Retroactive Call Logging** – Missed or unlogged calls are automatically recorded when you install or reopen App Connect after a period of inactivity, with checks continuing while the App Connect window remains open.
+* **Retroactive Call Logging** – Missed or unlogged calls are automatically recorded when you install or reopen App Connect after a period of inactivity.
 
 ## Call logging sequence
 
@@ -18,7 +18,7 @@ It may take some time in order for a call log's record in the CRM to be complete
 1. **Call is completed**. Within a few seconds of the call completing, a record in the CRM is created. At this stage App Connect will log the fundamental basics of the call, including things like the start/stop time, the duration, the participants. 
 2. **Call notes** (optional). If a user has manually entered notes about a call, then the call log record created in step 1 will be updated to include the user's notes. 
 3. **Call recording is prepared**. It takes about as long as the call lasted to prepare a call recording file for playback and download. When this process is complete, the call log record created in step 1 will be updated to include a link to the call recording.
-4. **AI artifacts are generated**. When the call summary, transcript, and other AI-generated artifacts are ready, the final attempt to update the call log record created in step 1 will be updated with this information. 
+4. **AI artifacts are generated**. If you are an AI Conversation Expert (ACE) subscriber, then when the call summary, transcript and other artifacts are generated, the final attempt to update the call log record created in step 1 will be updated with this information. 
 
 !!! tip "Do not edit a call log record until it is complete"
     App Connect updates your call log record multiple times before it is complete. Until it is complete, if you make any edits to the record in the CRM you run the risk of losing those edits when the call log is updated by the framework. 
@@ -41,24 +41,18 @@ Some companies have policies that restrict a user's ability to update notes once
 
 
 <figure markdown>
-  ![Logging calls](../img/logging-log-all-at-once.png)
+  ![Logging calls](../img/logging-all-at-once.png)
   <figcaption>The setting to manage whether calls are logged incrementally or all-at-once.</figcaption>
 </figure>
 
 ## Taking notes during an active call
 
-Clicking **Log call** during a connected or held call opens the manual form using live call data without waiting for a completed call record. Final duration, recordings, and AI artifacts may still be unavailable. If all-at-once logging or automatic activity completion requires complete data, App Connect opens a temporary notes page instead and keeps the final-data requirement in place.
-
 While a call is active, click the "Notes" icon found in the lower right-hand corner of the dialer to open up a notes page into which you free type notes. When the call is complete, the notes will be saved locally, and when you log the call in the CRM the notes will transmitted to and saved in the CRM.
 
 <figure markdown>
-  ![Logging calls](../img/transcription-notes-during-call.png)
+  ![Logging calls](../img/notes-during-call.png)
   <figcaption>Users can take notes during a phone call that can later be logged into a CRM.</figcaption>
 </figure>
-
-## RingCX wrap-up (beta)
-
-Starting with beta 2.1.6, the RingCX wrap-up page can display the CRM call logging form directly. It prepares a create or edit form without navigating to the separate log page and shows an error if saving fails. When contact matching fails or extension-number logging is unavailable, the CRM section displays the reason instead of a form.
 
 ## Controlling what information gets logged
 
@@ -70,17 +64,13 @@ There is a lot of potential information about a call that can be logged. Dependi
 * **Date/time** - the start and end date/time of the call
 * **Duration** - the duration of the call
 * **Call result** - what did RingCentral observe as the result of the call, e.g. "call connected," "voicemail," "missed," etc. 
-* **Recording** - if there is a call recording or a voicemail linked to the call, a RingCentral Media Reader link will be embedded
-* **AI notes/summary** - AI-generated summary of the call
-* **Transcript** - A transcript of the call
+* **Recording** - if there is a recording for the call, a link to the recording will be embedded 
+* **AI notes/summary** - AI-generated summary of the call (requires ACE subscription)
+* **Transcript** - A transcript of the call (requires ACE subscription)
 * **Call journey (Server-side logging only)** - Provides details on how calls are routed within the RingCentral phone system (e.g., IVR menus, call queue transfers). Manual call transfers performed by users are not included. This information is available only in Admin Settings and requires server-side logging to be enabled.
 
---8<-- "docs/_snippets/ai-artifacts-free-period.md"
-
-See [What does App Connect cost?](../troubleshooting/app-connect-cost.md) for details.
-
 <figure markdown>
-  ![Call log settings](../img/calls-log-details.png){ .mw-400 }
+  ![Call log settings](../img/call-log-details.png){ .mw-400 }
   <figcaption>Settings screen to control what information to log in your CRM</figcaption>
 </figure>
 
@@ -105,10 +95,6 @@ It might be helpful from time to time to quickly assess and remedy any calls tha
 ## Logging call recordings
 
 If a call is recorded, a link to the call's recording is included in the contents logged to the CRM automatically. 
-
-For a missed call that produced a voicemail, App Connect also resolves the voicemail's audio attachment and includes a separate voicemail recording link in the same CRM call log. The voicemail remains a RingCentral Message Store item; App Connect does not upload or archive its audio file in the CRM.
-
-With server-side logging, App Connect treats a successful voicemail indication from the telephony event like a call-recording indication. If the linked Message Store record or its audio attachment is not ready during delayed synchronization, App Connect leaves the call log pending and retries instead of completing the create or update without the voicemail link. A telephony event that reports a voicemail recording error is not treated as pending media.
 
 !!! info "Call recording links are generated with certain delay"
     Please be aware that it takes time for RingCentral server to process and upload your recordings, therefore recording links won't be generated immediately after calls. The delay could be seconds to minutes dpending on duration of the call and RingCentral server's current capacity.  

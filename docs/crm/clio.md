@@ -1,18 +1,16 @@
-# Clio
+# Setting up App Connect for Clio
 
 Clio provides legal client relationship management software to help law firms manage business development functions such as client intake, client scheduling and follow-up, revenue tracking, and more. In short, Clio addresses the client intake process of turning potential new clients into retained clients.
 
 RingCentral's integration with Clio helps streamline communications with clients, and helps staff servicing clients to better support them through the entire intake process by helping to manage and store communication history with clients, report on billable time and more.
 
-<iframe width="825" height="464" src="https://www.youtube.com/embed/wHkPpEpalnI" title="App Connect - Clio quick start" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
-
-## Setup and configuration
-
-### Install the extension
+## Install the extension
 
 If you have not already done so, begin by [installing App Connect](../getting-started.md) from the Chrome web store. 
 
-### Connect to Clio
+<iframe width="825" height="464" src="https://www.youtube.com/embed/wHkPpEpalnI" title="App Connect - Clio quick start" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
+
+## Setup the extension
 
 Once the extension has been installed, follow these steps to setup and configure the extension for Clio. 
 
@@ -22,7 +20,7 @@ Once the extension has been installed, follow these steps to setup and configure
 
 3. Navigate to the Settings screen in App Connect, and find the option labeled "Clio."
 
-    ![Connect to Clio](../img/crm-clio-connect.png){ .mw-300 }
+    ![Connect to Clio](../img/clio-connect.png){ .mw-300 }
 
 4. Click the "Connect" button. 
 
@@ -74,7 +72,7 @@ We have found the following formats are commonly used among customers (feel free
 Select or enter up to three different formats used by your practice and click "Save." 
 
 <figure markdown>
-  ![Advanced settings with format options](../img/settings-advanced-formats.png)
+  ![Advanced settings with format options](../img/adv-settings-formats.png)
   <figcaption>Phone number formats after being properly filled in.</figcaption>
 </figure>
 
@@ -91,7 +89,7 @@ Ideally, phone numbers in Clio would all be stored using the E.164 format standa
 
 !!! tip "Use Zapier to automatically format phone numbers"
     Zapier is a great automation tool that can help your organization [reformat phone numbers to E.164](https://zapier.com/apps/clio/integrations/formatter/1481647/format-numbers-for-new-clio-contacts-with-formatter-by-zapier) for all new contacts moving forward.
-    ![Clio number formatter Zap](../img/crm-clio-zapier.png)
+    ![Clio number formatter Zap](../img/clio-zapier.png)
 
 Finally, you can improve performance by going back to existing contacts and updating their phone numbers. This can be a laborious process, but will yield the best results in the long term.
 

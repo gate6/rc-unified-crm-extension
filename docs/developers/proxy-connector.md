@@ -66,11 +66,8 @@ Use a code connector when logging one call requires several dependent API calls,
 | `headerName` | Header to set. Defaults to `Authorization`. |
 | `credentialTemplate` | Template used to build the credential. |
 | `encode` | `base64` by default. Use `none` to send the credential as rendered. |
-| `tokenEndpointAuthMethod` | OAuth token endpoint client authentication. Defaults to `client_secret_basic`; use `client_secret_post` for providers such as ServiceNow that require client credentials in the form body. |
 
 If `credentialTemplate` is omitted, the proxy connector uses the `authHeader` prepared by core. For OAuth with no template, it can build `Bearer {{user.accessToken}}`.
-
-OAuth `authUrl` is resolved by the client and `tokenUrl` is resolved by the server. Both may include a `{hostname}` placeholder for tenant-specific endpoints.
 
 Operations can override auth with their own `auth` object.
 
@@ -101,6 +98,7 @@ Operations can override auth with their own `auth` object.
       "url": "/contacts",
       "headers": {},
       "query": {},
+      "body": {},
       "responseMapping": {}
     }
   }
@@ -113,7 +111,7 @@ Operations can override auth with their own `auth` object.
 | `url` | Absolute URL or path joined to `requestDefaults.baseUrl`. |
 | `headers` | Operation-specific headers. |
 | `query` | Query parameters. |
-| `body` | JSON request body. `GET` and `HEAD` operations send no body unless `body` is configured; other methods send `{}` when it is omitted. |
+| `body` | JSON request body. |
 | `auth` | Optional per-operation auth override. |
 | `responseMapping` | Dot-path mapping from response JSON to App Connect data. |
 
@@ -154,9 +152,9 @@ Common variables:
 | `findContact` | `phoneNumber`, `parsedPhoneNumber.*`, `overridingFormat`, `isExtension` |
 | `createContact` | `phoneNumber`, `newContactName`, `newContactType`, `additionalSubmission.*` |
 | `findContactWithName` | `name` |
-| `createCallLog` | `contactInfo.*`, `callLog.*`, `subject`, `startTime`, `endTime`, `note`, `additionalSubmission.*`, `aiNote`, `transcript`, `voicemailLink`, `voicemailMessageId`, `composedLogDetails`, `hashedAccountId`, `isFromSSCL`, ACE/RingSense fields |
+| `createCallLog` | `contactInfo.*`, `callLog.*`, `subject`, `startTime`, `endTime`, `note`, `additionalSubmission.*`, `aiNote`, `transcript`, `composedLogDetails`, `hashedAccountId`, `isFromSSCL`, ACE/RingSense fields |
 | `getCallLog` | `thirdPartyLogId`, `contactId` |
-| `updateCallLog` | `thirdPartyLogId`, `existingCallLog`, `recordingLink`, `recordingDownloadLink`, `voicemailLink`, `voicemailMessageId`, `subject`, `note`, `startTime`, `endTime`, `duration`, `result`, `legs`, `additionalSubmission.*`, `composedLogDetails`, `existingCallLogDetails`, ACE/RingSense fields |
+| `updateCallLog` | `thirdPartyLogId`, `existingCallLog`, `recordingLink`, `recordingDownloadLink`, `subject`, `note`, `startTime`, `endTime`, `duration`, `result`, `legs`, `additionalSubmission.*`, `composedLogDetails`, `existingCallLogDetails`, ACE/RingSense fields |
 | `upsertCallDisposition` | `thirdPartyLogId`, `existingCallLog`, `dispositions.*` |
 | `createMessageLog` | `contactInfo.*`, `message.*`, `creationTime`, `additionalSubmission.*`, `recordingLink`, `faxDocLink`, `faxDownloadLink`, `imageLink`, `videoLink` |
 | `updateMessageLog` | `thirdPartyLogId`, `existingMessageLog`, `message.*`, `creationTime`, `additionalSubmission.*`, `imageLink`, `videoLink` |
@@ -270,18 +268,6 @@ Prefer ISO 8601 values with a timezone, such as `2024-01-01T00:00:00Z`. The clie
   }
 }
 ```
-
-## Troubleshooting Failed Upstream Calls
-
-When your API returns an error, App Connect logs `PROXY_CONNECTOR_REQUEST_FAILED` with the operation, `proxyId`, target host, status code and duration. Response bodies are not logged.
-
-For `401` and `403` responses it also logs details to help locate which layer rejected the request:
-
-- allow-listed response headers (`server`, `via`, `www-authenticate`, `content-type`, and a few gateway headers);
-- the first 300 characters of the response body;
-- a non-secret description of the credential that was sent: its length, the first 8 hex characters of its SHA-256, and whether it has outer whitespace or non-printable characters. The credential itself is never logged.
-
-Compare the length and hash with your stored token to check that the value sent matches the one you tested. Note that an authentication guard that runs before your request logging can reject requests without leaving an application log entry.
 
 ## Minimal Example
 

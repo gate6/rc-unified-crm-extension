@@ -1,18 +1,16 @@
-# Bullhorn
+# Setting up App Connect for Bullhorn
 
 Bullhorn is the global leader in software for the staffing industry. More than 10,000 companies rely on Bullhorn’s cloud-based platform to power their staffing processes from start to finish. 
 
 RingCentral's integration with Bullhorn helps streamline communications with candidates, and helps staffing agents better support candidates through the entire recruitment pipeline by helping to manage and store communication history for all candidates. 
 
-<iframe width="825" height="464" src="https://www.youtube.com/embed/afbdQD0y4Yo?si=UKcBw2BP4pj2adNc" title="App Connect for Bullhorn - quick start" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
-
-## Setup and configuration
-
-### Install the extension
+## Install the extension
 
 If you have not already done so, begin by [installing App Connect](../getting-started.md) from the Chrome web store. 
 
-### Connect to Bullhorn
+<iframe width="825" height="464" src="https://www.youtube.com/embed/afbdQD0y4Yo?si=UKcBw2BP4pj2adNc" title="App Connect for Bullhorn - quick start" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
+
+## Setup the extension
 
 Once the extension has been installed, follow these steps to setup and configure the extension for Bullhorn. 
 
@@ -22,7 +20,7 @@ Once the extension has been installed, follow these steps to setup and configure
 
 3. Navigate to the Settings screen in App Connect, and find the option labeled "Bullhorn."
 
-    ![Connect to Bullhorn](../img/crm-bullhorn-connect.png){ .mw-300 }
+    ![Connect to Bullhorn](../img/bullhorn-connect.png){ .mw-300 }
 
 4. Click the "Connect" button. 
 
@@ -36,20 +34,20 @@ And with that, you will be connected to Bullhorn and ready to begin using the in
 
 In Settings, there's a "Bullhorn options" entry button.
 
-![Bullhorn default Note Action](../img/crm-bullhorn-default-note-action-entry.png)
+![Bullhorn default Note Action](../img/bullhorn-default-note-action-entry.png)
 
 We provide four options to choose from, corresponding to the different communications that can be logged in Bullhorn via App Connect. The values you enter here will be used in two different ways:
 
 1. When logging calls automatically, these note actions will be used when creating the associated notes. 
 2. When logging calls manually, these note actions will determine which action is selected by default in the logging screen. 
 
-![Bullhorn default Note Action page](../img/crm-bullhorn-default-note-action-page.png)
+![Bullhorn default Note Action page](../img/bullhorn-default-note-action-page.png)
 
 ### Editing the enumerated list of possible note actions
 
 As an admin, navigate inside of Bullhorn to Admin > System Settings. Then filter the list of settings for "commentActionList." There you should fine a comma-delimited list of values that determine the possible/allowed note actions. 
 
-![Bullhorn default Note Action page](../img/crm-bullhorn-comment-action-list.png)
+![Bullhorn default Note Action page](../img/bullhorn-comment-action-list.png)
 
 ## Placeholder companies when creating contacts
 
@@ -66,23 +64,22 @@ A feature of App Connect is to allow a user to open all matched contacts when th
 
 ## Bullhorn and server-side call logging
 
-To ensure seamless and continuous server-side logging within the application, even if your direct Bullhorn login session expires, it is essential to configure the appropriate Bullhorn API username and password.
+*Coming in App Connect 1.5.7*
 
-!!! info "What these credentials are"
-    The API username and password refer to the login credentials of a Bullhorn **user account** used for logging calls — not an application's client ID and client secret. This user account is often referred to as a **service user**: a user record intended to be used by a service or integration rather than by a human. Bullhorn may also refer to this type of account as a **partner user** or **partner account**. Whatever it's called, it must be a valid Bullhorn user with a username and password like any other user, so it can log in independently of any individual's interactive session.
+To ensure seamless and continuous server-side logging within the application, even if your direct Bullhorn login session expires, it is essential to configure the appropriate Bullhorn API username and password.
 
 These API credentials serve a critical role in allowing the application to authenticate with Bullhorn's services programmatically. This enables the system to maintain a persistent connection for logging purposes, independent of your interactive user session.
 
 ### Required Permissions for the API User
 
-The Bullhorn API user (service/partner user) associated with these credentials must be granted specific permissions to ensure all necessary data can be accessed and logged. These permissions include:
+The Bullhorn API user associated with these credentials must be granted specific permissions to ensure all necessary data can be accessed and logged. These permissions include:
 
 * **Access to all contacts**: This allows the application to retrieve and log information related to all contact records within your Bullhorn instance.
 * **Create/Update/Assign notes**: This permission is vital for logging activities related to notes, including their creation, any modifications, and assignments.
 
-Without these permissions, the server-side logging functionality may be incomplete or fail to capture critical event data. It is recommended to create a dedicated service/partner user in Bullhorn with only the necessary permissions to adhere to the principle of least privilege.
+Without these permissions, the server-side logging functionality may be incomplete or fail to capture critical event data. It is recommended to create a dedicated API user in Bullhorn with only the necessary permissions to adhere to the principle of least privilege.
 
-![Enabling server-side call logging in Bullhorn](../img/crm-bullhorn-sscl-creds.png){ .mw-300 }
+![Enabling server-side call logging in Bullhorn](../img/bullhorn-sscl-creds.png){ .mw-300 }
 
 !!! warning "Important: Password Changes"
     Note that Bullhorn may require users to update their passwords periodically for security purposes. If you change the password for your Bullhorn API user, you must also update the password in the App Connect extension settings.

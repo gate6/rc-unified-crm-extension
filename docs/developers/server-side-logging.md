@@ -15,9 +15,7 @@ When an admin enables server-side logging for their organization, App Connect su
 2. Determines the correct user mapping (agent → CRM user) if configured
 3. Calls `createCallLog` with the resolved contact, call data, and raw RingCentral extension id (`rcExtensionId`) — using the admin's stored credentials or agent-mapped credentials depending on the connector's configuration
 
-Your connector's existing `findContact` and `createCallLog` implementations handle server-side logs exactly as they handle client-side logs. No separate code path is required. The shared runtime stores the local call-log linkage by session id plus hashed extension identity (duplicate checks also match the call's own `id` / telephony session id, so the same call arriving with a different session id format is not logged twice); for server-side logging it hashes the incoming `rcExtensionId` with the adapter server's own hash key before checking duplicates or saving `callLogs`. What you do need to implement are the **configuration and management interfaces** described below.
-
-Analytics retain the existing hashed user/account identities and add raw ID attributes for verified event owners. See [Mixpanel raw IDs](mixpanel-raw-ids.md) for the event contract and historical profile migration.
+Your connector's existing `findContact` and `createCallLog` implementations handle server-side logs exactly as they handle client-side logs. No separate code path is required. The shared runtime stores the local call-log linkage by session id plus hashed extension identity; for server-side logging it hashes the incoming `rcExtensionId` with the adapter server's own hash key before checking duplicates or saving `callLogs`. What you do need to implement are the **configuration and management interfaces** described below.
 
 ## Manifest configuration
 
@@ -101,8 +99,6 @@ When `enableUserMapping: true`, the framework surfaces a user-mapping UI in the 
 Your `getUserList` implementation supplies the CRM side of this table. Return a list of CRM users; the framework handles the matching UI and stores the resulting map.
 
 When logging a call server-side, the framework passes the mapped CRM user's details to your `createCallLog` implementation via the `user` parameter, allowing you to set the correct record owner in the CRM.
-
-For RingCX accounts, the Admin console also stores each mapped RingCentral user's RingCX agent IDs. A RingCX call event names only the agent, so the logging service sends `additionalSubmission.adminAssignedUserRcxAgentId` when it does not know the RingCentral extension. To resolve the assignee from either ID, use `findMappedCrmUserIdBySubmission(adminConfig.userMappings, additionalSubmission)` from `@app-connect/core/lib/userMapping`. It matches `adminAssignedUserRcId` first, then the RingCX agent ID.
 
 ## Testing
 

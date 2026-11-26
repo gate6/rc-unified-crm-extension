@@ -1,4 +1,7 @@
-# Zoho CRM by RingClone
+# Setting up App Connect for Zoho
+
+!!! info "Requires App Connect 2.0"
+    This integration is only available in [App Connect 2.0](../2.0/index.md). Make sure you have the latest version installed before getting started.
 
 <!-- md:version 2.0 -->
 
@@ -8,33 +11,23 @@ RingClone's integration with Zoho helps streamline communications with customers
 
 !!! money "As a third-party integration, the Zoho integration comes at an additional cost"
 
-## Setup and configuration
-
-### Install the extension
+## Install the extension
 
 If you have not already done so, begin by [installing App Connect](../getting-started.md) from the Chrome or Edge web stores. 
 
-### Connect to Zoho
+## Setup the extension
 
 Once the extension has been installed, follow these steps to configure Zoho in the extension. 
 
 1. Sign in to your RingCentral account in the extension, and select the Zoho platform. Make sure to click the "Connect" button.
 
-    ![Sign in and select Zoho](../img/crm-zoho-ringclone-signin-and-select.png){ .mw-400 }
+    ![Sign in and select Zoho](../img/ringclone-zoho-signin-and-select.png){ .mw-400 }
 
-2. After selecting the Zoho connector, the window will prompt you to select a region. Please select the region corresponding to your Zoho account (Not your RingCentral account).
+2. A window will be opened prompting you to login to your Zoho account. Authorize Zoho and click "Accept".
 
-    ![Select region](../img/crm-zoho-ringclone-select-region.png){ .mw-400 }
+    ![Authorize Zoho](../img/ringclone-zoho-accept.png){ .mw-400 }
 
-3. A window will be opened prompting you to login to your Zoho account. Authorize Zoho and click "Accept".
-
-    ![Authorize Zoho](../img/crm-zoho-ringclone-accept.png){ .mw-400 }
-   
-    When you login successfully, the browser extension will automatically update to show you are connected to Zoho. If you are connected, the button next to Zoho will say "logout".
-
-5. As a final step, you will need to add your Zoho organization id to the RingCentral adapter. This organization id typically takes the form of "org000000000". the organization id can be found in Setup > General > Company Setting > Company Details > URL > org(numerical). Please be sure to input the entire id, including the precending "org".
-
-    ![Organization ID](../img/crm-zoho-ringclone-org-id.png){ .mw-400 }
+When you login successfully, the browser extension will automatically update to show you are connected to Zoho. If you are connected, the button next to Zoho will say "logout".
 
 ## Call logging activity
 
