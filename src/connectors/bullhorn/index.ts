@@ -3,16 +3,15 @@
 
 const axios = /** @type {any} */ (require('axios'));
 const moment = /** @type {any} */ (require('moment'));
-const oauth = /** @type {any} */ (require('@app-connect/core/lib/oauth'));
+const oauth = /** @type {any} */ (require('../../../packages/core/lib/oauth'));
 const { parsePhoneNumber } = /** @type {any} */ (require('awesome-phonenumber'));
-const jwt = /** @type {any} */ (require('@app-connect/core/lib/jwt'));
-const { getMostRecentDate } = /** @type {any} */ (require('@app-connect/core/lib/util'));
-const { encode, decoded } = /** @type {any} */ (require('@app-connect/core/lib/encode'));
-const { UserModel } = /** @type {any} */ (require('@app-connect/core/models/userModel'));
-const { AdminConfigModel } = /** @type {any} */ (require('@app-connect/core/models/adminConfigModel'));
-const { findMappedCrmUserIdBySubmission } = /** @type {any} */ (require('@app-connect/core/lib/userMapping'));
-const { Lock } = /** @type {any} */ (require('@app-connect/core/models/dynamo/lockSchema'));
-const { getAccountData } = /** @type {any} */ (require('@app-connect/core/lib/accountData'));
+const jwt = /** @type {any} */ (require('../../../packages/core/lib/jwt'));
+const { getMostRecentDate } = /** @type {any} */ (require('../../../packages/core/lib/util'));
+const { encode, decoded } = /** @type {any} */ (require('../../../packages/core/lib/encode'));
+const { UserModel } = /** @type {any} */ (require('../../../packages/core/models/userModel'));
+const { AdminConfigModel } = /** @type {any} */ (require('../../../packages/core/models/adminConfigModel'));
+const { Lock } = /** @type {any} */ (require('../../../packages/core/models/dynamo/lockSchema'));
+const { AccountDataModel, getOrRefreshAccountData } = /** @type {any} */ (require('../../../packages/core/models/accountDataModel'));
 const {
     upsertCallDuration,
     upsertCallResult,
@@ -24,10 +23,10 @@ const {
     upsertRingSenseAIScore,
     upsertRingSenseBulletedSummary,
     upsertRingSenseLink
-} = /** @type {any} */ (require('@app-connect/core/lib/callLogComposer'));
-const { LOG_DETAILS_FORMAT_TYPE } = /** @type {any} */ (require('@app-connect/core/lib/constants'));
-const logger = /** @type {any} */ (require('@app-connect/core/lib/logger'));
-const { handleDatabaseError } = /** @type {any} */ (require('@app-connect/core/lib/errorHandler'));
+} = /** @type {any} */ (require('../../../packages/core/lib/callLogComposer'));
+const { LOG_DETAILS_FORMAT_TYPE } = /** @type {any} */ (require('../../../packages/core/lib/constants'));
+const logger = /** @type {any} */ (require('../../../packages/core/lib/logger'));
+const { handleDatabaseError } = /** @type {any} */ (require('../../../packages/core/lib/errorHandler'));
 
 function getAuthType() {
     return 'oauth';
@@ -35,187 +34,6 @@ function getAuthType() {
 
 function getLogFormatType() {
     return LOG_DETAILS_FORMAT_TYPE.HTML;
-}
-
-const BULLHORN_NOTE_UPDATE_ENTITLEMENTS = new Set(['UPDATE', 'UPDATE_OWN_RECORD','UPDATE_DEPARTMENT','UPDATE_CORPORATE']);
-const BULLHORN_NO_UPDATE_RIGHTS_ERROR_KEY = 'errors.entitlements.noUpdateRights';
-const ENABLE_ONE_TIME_LOG_ON_SAVE_KEY = 'enableOneTimeLogAfterBullhornLogin';
-const BULLHORN_PERSON_SUBTYPE_BY_CONTACT_TYPE = {
-    Contact: 'ClientContact',
-    ClientContact: 'ClientContact',
-    Candidate: 'Candidate',
-    Lead: 'Lead',
-    CorporateUser: 'CorporateUser'
-};
-
-function toBullhornPersonReference(id, type) {
-    const numericId = Number(id);
-    const reference: any = {
-        id: Number.isInteger(numericId) ? numericId : id,
-        personSubtype: type
-    };
-    const subtype = BULLHORN_PERSON_SUBTYPE_BY_CONTACT_TYPE[type];
-    if (subtype) {
-        reference._subtype = subtype;
-    }
-    return reference;
-}
-
-function getBullhornEntitlements(responseData) {
-    if (Array.isArray(responseData)) {
-        return responseData;
-    }
-    if (Array.isArray(responseData?.data)) {
-        return responseData.data;
-    }
-    return null;
-}
-
-function hasBullhornNoteUpdateEntitlement(entitlements) {
-    return entitlements.some(entitlement => BULLHORN_NOTE_UPDATE_ENTITLEMENTS.has(entitlement));
-}
-
-function isBullhornNoteUpdateRightsError(error) {
-    const responseData = error.response?.data;
-    return error.response?.status === 403
-        && responseData?.errorMessageKey === BULLHORN_NO_UPDATE_RIGHTS_ERROR_KEY
-        && !!(error.config?.url?.includes('/entity/Note/') || responseData.errorMessage?.includes('entity=com.bullhorn.entity.note.Note'));
-}
-
-function getOneTimeLogSettings(user) {
-    return {
-        ...(user.userSettings || {}),
-        oneTimeLog: {
-            ...(user.userSettings?.oneTimeLog || {}),
-            value: true
-        }
-    };
-}
-
-async function enableOneTimeCallLogging(user, { clearLoginFlag = false } = {}) {
-    const platformAdditionalInfo = { ...user.platformAdditionalInfo };
-    if (clearLoginFlag) {
-        delete platformAdditionalInfo[ENABLE_ONE_TIME_LOG_ON_SAVE_KEY];
-    }
-    const oneTimeLogAlreadyEnabled = user.userSettings?.oneTimeLog?.value === true;
-    if (oneTimeLogAlreadyEnabled && !clearLoginFlag) {
-        return false;
-    }
-    const updateData: any = {};
-    if (!oneTimeLogAlreadyEnabled) {
-        updateData.userSettings = getOneTimeLogSettings(user);
-    }
-    if (clearLoginFlag) {
-        updateData.platformAdditionalInfo = platformAdditionalInfo;
-    }
-    await user.update(updateData);
-    if (updateData.userSettings) {
-        user.userSettings = updateData.userSettings;
-    }
-    if (updateData.platformAdditionalInfo) {
-        user.platformAdditionalInfo = updateData.platformAdditionalInfo;
-    }
-    return !oneTimeLogAlreadyEnabled;
-}
-
-async function fetchWithBullhornSession(user, fetchFn) {
-    try {
-        return await fetchFn(user);
-    }
-    catch (e) {
-        if (!isAuthError(e.response?.status)) {
-            throw e;
-        }
-        const refreshedUser = await refreshSessionToken(user);
-        if (!refreshedUser) {
-            throw e;
-        }
-        return fetchFn(refreshedUser);
-    }
-}
-
-function mapSelectionOptions(options) {
-    return options?.map(option => ({ const: option.value, title: option.label })) || [];
-}
-
-async function fetchBullhornAccountDataField({ fieldName, fetch }) {
-    try {
-        return {
-            fieldName,
-            value: await fetch()
-        };
-    }
-    catch (error) {
-        logger.error('Bullhorn account data field fetch failed', {
-            fieldName,
-            status: error.response?.status,
-            stack: error.stack
-        });
-        return { fieldName, error };
-    }
-}
-
-const accountData = {
-    bullhornData: {
-        mergePartialResult: true,
-        fetch: async ({ user }) => {
-            const requests = [
-                {
-                    fieldName: 'commentActionList',
-                    fetch: async () => {
-                        const response = await fetchWithBullhornSession(user, async currentUser => axios.get(
-                            `${currentUser.platformAdditionalInfo.restUrl}settings/commentActionList`, {
-                                headers: { BhRestToken: currentUser.platformAdditionalInfo.bhRestToken }
-                            }
-                        ));
-                        return response?.data?.commentActionList?.map(action => ({ const: action, title: action })) || [];
-                    }
-                },
-                ...[
-                    ['leadStatuses', 'Lead'],
-                    ['candidateStatuses', 'Candidate'],
-                    ['contactStatuses', 'ClientContact']
-                ].map(([fieldName, entityName]) => ({
-                    fieldName,
-                    fetch: async () => {
-                        const response = await fetchWithBullhornSession(user, async currentUser => axios.get(
-                            `${currentUser.platformAdditionalInfo.restUrl}meta/${entityName}?fields=status`, {
-                                headers: { BhRestToken: currentUser.platformAdditionalInfo.bhRestToken }
-                            }
-                        ));
-                        return mapSelectionOptions(response?.data?.fields?.find(field => field.name === 'status')?.options);
-                    }
-                }))
-            ];
-            const results = [];
-            for (const request of requests) {
-                results.push(await fetchBullhornAccountDataField(request));
-            }
-            const successfulResults = results.filter(result => !result.error);
-            if (successfulResults.length === 0) {
-                throw results[0].error;
-            }
-            return Object.fromEntries(successfulResults.map(result => [result.fieldName, result.value]));
-        }
-    }
-};
-
-async function getOptionalAccountDataForContactSearch({ user, forceRefresh = false }) {
-    try {
-        return await getAccountData({
-            platform: 'bullhorn',
-            user,
-            dataKey: 'bullhornData',
-            forceRefresh
-        });
-    }
-    catch (e) {
-        logger.error('Bullhorn account data fetch failed during contact search', {
-            status: e.response?.status,
-            stack: e.stack
-        });
-        return {};
-    }
 }
 
 async function authValidation({ user }) {
@@ -237,7 +55,7 @@ async function authValidation({ user }) {
         }
     }
     catch (e) {
-        if (isAuthError(e.response?.status)) {
+        if (isAuthError(e.response.status)) {
             user = await refreshSessionToken(user);
             try {
                 pingResponse = await axios.get(`${user.platformAdditionalInfo.restUrl}ping`,
@@ -259,7 +77,7 @@ async function authValidation({ user }) {
                         message: 'It seems like your Bullhorn session has expired. Please re-connect.',
                         ttl: 3000
                     },
-                    status: e.response?.status ?? 500
+                    status: e.response.status
                 }
             }
         }
@@ -270,7 +88,7 @@ async function authValidation({ user }) {
                 message: 'It seems like your Bullhorn session has expired. Please re-connect.',
                 ttl: 3000
             },
-            status: e.response?.status ?? 500
+            status: e.response.status
         }
     }
 }
@@ -288,9 +106,8 @@ async function bullhornPasswordAuthorize(user, oauthApp, serverLoggingSettings) 
     try {
         // use password to get code
         logger.info('authorize bullhorn by password')
-        const tokenUrl = oauth.requireBullhornTokenUrl(user.platformAdditionalInfo.tokenUrl);
-        const authUrl = new URL('/oauth/authorize', tokenUrl);
-        const codeResponse = await axios.get(authUrl.href, {
+        const authUrl = user.platformAdditionalInfo.tokenUrl.replace('/token', '/authorize');
+        const codeResponse = await axios.get(authUrl, {
             params: {
                 client_id: process.env.BULLHORN_CLIENT_ID,
                 username: serverLoggingSettings.apiUsername,
@@ -312,11 +129,18 @@ async function bullhornPasswordAuthorize(user, oauthApp, serverLoggingSettings) 
             throw new Error('Authorize failure, missing code');
         }
         const overridingOAuthOption = {
-            ...getOverridingOAuthOption({ code }),
-            accessTokenUri: tokenUrl.href
+            headers: {
+                Authorization: ''
+            },
+            query: {
+                grant_type: 'authorization_code',
+                code,
+                client_id: process.env.BULLHORN_CLIENT_ID,
+                client_secret: process.env.BULLHORN_CLIENT_SECRET,
+                redirect_uri: 'https://ringcentral.github.io/ringcentral-embeddable/redirect.html',
+            }
         };
-        const { accessToken, refreshToken, expires } = await oauth.useRedirectFollowingRequest(oauthApp)
-            .code.getToken(redirectLocation, overridingOAuthOption);
+        const { accessToken, refreshToken, expires } = await oauthApp.code.getToken(redirectLocation, overridingOAuthOption);
         logger.info('authorize bullhorn user by password successfully.')
         return {
             access_token: accessToken,
@@ -400,20 +224,7 @@ async function bullhornTokenRefresh(user, dateNow, tokenLockTimeout, oauthApp, s
         logger.info('Bullhorn token refreshing...')
         let authData;
         try {
-            const tokenUrl = oauth.requireBullhornTokenUrl(user.platformAdditionalInfo.tokenUrl);
-            const refreshTokenResponse = await axios.post(
-                tokenUrl.href,
-                new URLSearchParams({
-                    grant_type: 'refresh_token',
-                    refresh_token: user.refreshToken,
-                    client_id: process.env.BULLHORN_CLIENT_ID ?? '',
-                    client_secret: process.env.BULLHORN_CLIENT_SECRET ?? ''
-                }),
-                {
-                    ...oauth.bullhornTokenRedirectOptions(),
-                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
-                }
-            );
+            const refreshTokenResponse = await axios.post(`${user.platformAdditionalInfo.tokenUrl}?grant_type=refresh_token&refresh_token=${user.refreshToken}&client_id=${process.env.BULLHORN_CLIENT_ID}&client_secret=${process.env.BULLHORN_CLIENT_SECRET}`);
             authData = refreshTokenResponse.data;
         } catch (e) {
             const serverLoggingSettings = await getServerLoggingSettings({ user });
@@ -434,7 +245,8 @@ async function bullhornTokenRefresh(user, dateNow, tokenLockTimeout, oauthApp, s
         // Not sure why, assigning platformAdditionalInfo first then give it another value so that it can be saved to db
         user.platformAdditionalInfo = {};
         user.platformAdditionalInfo = updatedPlatformAdditionalInfo;
-        user.tokenExpiry = getTokenExpiryDate(expires);
+        const date = new Date();
+        user.tokenExpiry = date.setSeconds(date.getSeconds() + expires);
         logger.info('Bullhorn token refreshing finished')
         if (newLock) {
             const deletionStartTime = moment();
@@ -451,7 +263,6 @@ async function bullhornTokenRefresh(user, dateNow, tokenLockTimeout, oauthApp, s
         }
         // do not log error message, it will expose password
         logger.error('Bullhorn token refreshing failed', { stack: e.stack });
-        return null;
     }
     return user;
 }
@@ -482,9 +293,6 @@ async function checkAndRefreshAccessToken(oauthApp, user, tokenLockTimeout = 20,
         // Session expired
         user = await bullhornTokenRefresh(user, dateNow, tokenLockTimeout, oauthApp, skipLock);
     }
-    if (!user) {
-        return null;
-    }
     try {
         await user.save();
     }
@@ -513,30 +321,6 @@ async function getUserInfo({ authHeader, tokenUrl, apiUrl, username }) {
             loginUrl: apiUrl,
             bhRestToken
         }
-        let enableOneTimeLogAfterLogin = false;
-        try {
-            const entitlementsResponse = await axios.get(`${restUrl}entitlements/Note`, {
-                headers: {
-                    BhRestToken: bhRestToken
-                }
-            });
-            const noteEntitlements = getBullhornEntitlements(entitlementsResponse.data);
-            if (noteEntitlements) {
-                enableOneTimeLogAfterLogin = !hasBullhornNoteUpdateEntitlement(noteEntitlements);
-                if (enableOneTimeLogAfterLogin) {
-                    platformAdditionalInfo[ENABLE_ONE_TIME_LOG_ON_SAVE_KEY] = true;
-                }
-            }
-            else {
-                logger.warn('Bullhorn Note entitlements response has an unexpected shape');
-            }
-        }
-        catch (error) {
-            logger.warn('Unable to read Bullhorn Note entitlements during login', {
-                status: error.response?.status,
-                stack: error.stack
-            });
-        }
         return {
             successful: true,
             platformUserInfo: {
@@ -548,10 +332,8 @@ async function getUserInfo({ authHeader, tokenUrl, apiUrl, username }) {
             },
             returnMessage: {
                 messageType: 'success',
-                message: enableOneTimeLogAfterLogin
-                    ? 'Connected to Bullhorn. One-time call logging was enabled because this Bullhorn user cannot update Notes.'
-                    : 'Connected to Bullhorn.',
-                ttl: enableOneTimeLogAfterLogin ? 5000 : 1000
+                message: 'Connected to Bullhorn.',
+                ttl: 1000
             }
         };
 
@@ -583,7 +365,7 @@ async function getUserInfo({ authHeader, tokenUrl, apiUrl, username }) {
 
 function getOverridingOAuthOption({ code }) {
     return {
-        body: {
+        query: {
             grant_type: 'authorization_code',
             code,
             client_id: process.env.BULLHORN_CLIENT_ID,
@@ -591,7 +373,7 @@ function getOverridingOAuthOption({ code }) {
             redirect_uri: 'https://ringcentral.github.io/ringcentral-embeddable/redirect.html',
         },
         headers: {
-            Authorization: undefined
+            Authorization: ''
         }
     }
 }
@@ -688,14 +470,6 @@ async function updateServerLoggingSettings({ user, additionalFieldValues, oauthA
 
 async function postSaveUserInfo({ userInfo, oauthApp }) {
     const user = await UserModel.findByPk(userInfo.id);
-    if (user.platformAdditionalInfo?.[ENABLE_ONE_TIME_LOG_ON_SAVE_KEY]) {
-        try {
-            await enableOneTimeCallLogging(user, { clearLoginFlag: true });
-        } catch(e){
-            logger.error('Failed to enable Bullhorn one-time call logging after login');
-        }
-        
-    }
     if (user.platformAdditionalInfo?.encodedApiUsername && user.platformAdditionalInfo?.encodedApiPassword) {
         try {
             const authData = await bullhornPasswordAuthorize(
@@ -724,7 +498,7 @@ async function overrideSessionWithAuthInfo({ user, authData }) {
     // Not sure why, assigning platformAdditionalInfo first then give it another value so that it can be saved to db
     user.platformAdditionalInfo = {};
     user.platformAdditionalInfo = updatedPlatformAdditionalInfo;
-    user.tokenExpiry = getTokenExpiryDate(expires);
+    user.tokenExpiry = expires;
     logger.info('Bullhorn session overridden with auth info')
     try {
         await user.save();
@@ -756,11 +530,18 @@ async function findContact({ user, phoneNumber, isExtension, isForceRefreshAccou
         }
     }
     let extraDataTracking: any = {};
-    const bullhornData = await getOptionalAccountDataForContactSearch({
-        user,
-        forceRefresh: isForceRefreshAccountData
+    const commentActionList = await getOrRefreshAccountData({
+        rcAccountId: user.rcAccountId,
+        platformName: 'bullhorn',
+        dataKey: 'commentActionList',
+        forceRefresh: isForceRefreshAccountData,
+        fetchFn: async () => {
+            const res = await axios.get(`${user.platformAdditionalInfo.restUrl}settings/commentActionList`, {
+                headers: { BhRestToken: user.platformAdditionalInfo.bhRestToken }
+            });
+            return res?.data?.commentActionList?.map(a => ({ const: a, title: a })) || [];
+        }
     });
-    const commentActionList = bullhornData.commentActionList ?? [];
     const phoneNumberWithoutCountryCode = phoneNumberObj.number.significant;
     const matchedContactInfo = [];
     // check for Contact
@@ -846,9 +627,60 @@ async function findContact({ user, phoneNumber, isExtension, isForceRefreshAccou
     };
 
     if (matchedContactInfo.length === 0) {
-        const leadStatuses = bullhornData.leadStatuses ?? [];
-        const candidateStatuses = bullhornData.candidateStatuses ?? [];
-        const contactStatuses = bullhornData.contactStatuses ?? [];
+        let leadStatuses = [];
+        try {
+            leadStatuses = await getOrRefreshAccountData({
+                rcAccountId: user.rcAccountId,
+                platformName: 'bullhorn',
+                dataKey: 'leadStatuses',
+                forceRefresh: isForceRefreshAccountData,
+                fetchFn: async () => {
+                    const res = await axios.get(`${user.platformAdditionalInfo.restUrl}meta/Lead?fields=status`, {
+                        headers: { BhRestToken: user.platformAdditionalInfo.bhRestToken }
+                    });
+                    return res?.data?.fields?.find(f => f.name === 'status')?.options?.map(s => { return { const: s.value, title: s.label } }) || [];
+                }
+            });
+        }
+        catch (e) {
+            extraDataTracking['statusCode'] = e.response.status;
+        }
+        let candidateStatuses = [];
+        try {
+            candidateStatuses = await getOrRefreshAccountData({
+                rcAccountId: user.rcAccountId,
+                platformName: 'bullhorn',
+                dataKey: 'candidateStatuses',
+                forceRefresh: isForceRefreshAccountData,
+                fetchFn: async () => {
+                    const res = await axios.get(`${user.platformAdditionalInfo.restUrl}meta/Candidate?fields=status`, {
+                        headers: { BhRestToken: user.platformAdditionalInfo.bhRestToken }
+                    });
+                    return res?.data?.fields?.find(f => f.name === 'status')?.options?.map(s => { return { const: s.value, title: s.label } }) || [];
+                }
+            });
+        }
+        catch (e) {
+            extraDataTracking['statusCode'] = e.response.status;
+        }
+        let contactStatuses = [];
+        try {
+            contactStatuses = await getOrRefreshAccountData({
+                rcAccountId: user.rcAccountId,
+                platformName: 'bullhorn',
+                dataKey: 'contactStatuses',
+                forceRefresh: isForceRefreshAccountData,
+                fetchFn: async () => {
+                    const res = await axios.get(`${user.platformAdditionalInfo.restUrl}meta/ClientContact?fields=status`, {
+                        headers: { BhRestToken: user.platformAdditionalInfo.bhRestToken }
+                    });
+                    return res?.data?.fields?.find(f => f.name === 'status')?.options?.map(s => { return { const: s.value, title: s.label } }) || [];
+                }
+            });
+        }
+        catch (e) {
+            extraDataTracking['statusCode'] = e.response.status;
+        }
         const newContactAdditionalInfo: any = {
             Lead: {
                 status: leadStatuses
@@ -883,13 +715,33 @@ async function createContact({ user, phoneNumber, newContactName, newContactType
     if (newContactType === '') {
         return null;
     }
+    let commentActionListResponse;
     let extraDataTracking: any = {};
-    const bullhornData = await getAccountData({
-        platform: 'bullhorn',
-        user,
-        dataKey: 'bullhornData'
-    });
-    const commentActionList = bullhornData.commentActionList ?? [];
+    try {
+        commentActionListResponse = await axios.get(
+            `${user.platformAdditionalInfo.restUrl}settings/commentActionList`,
+            {
+                headers: {
+                    BhRestToken: user.platformAdditionalInfo.bhRestToken
+                }
+            });
+    }
+    catch (e) {
+        if (isAuthError(e.response.status)) {
+            user = await refreshSessionToken(user);
+            commentActionListResponse = await axios.get(`${user.platformAdditionalInfo.restUrl}settings/commentActionList`,
+                {
+                    headers: {
+                        BhRestToken: user.platformAdditionalInfo.bhRestToken
+                    }
+                });
+        }
+        else {
+            throw e;
+        }
+        extraDataTracking['statusCode'] = e.response.status;
+    }
+    const commentActionList = commentActionListResponse.data.commentActionList.map(a => { return { const: a, title: a } });
     switch (newContactType) {
         case 'Lead':
             const leadPostBody = {
@@ -1037,9 +889,33 @@ async function createContact({ user, phoneNumber, newContactName, newContactType
 }
 
 async function findContactWithName({ user, name }) {
+    let commentActionListResponse;
     let extraDataTracking: any = {};
-    const bullhornData = await getOptionalAccountDataForContactSearch({ user });
-    const commentActionList = bullhornData.commentActionList ?? [];
+    try {
+        commentActionListResponse = await axios.get(
+            `${user.platformAdditionalInfo.restUrl}settings/commentActionList`,
+            {
+                headers: {
+                    BhRestToken: user.platformAdditionalInfo.bhRestToken
+                }
+            });
+    }
+    catch (e) {
+        if (isAuthError(e.response.status)) {
+            user = await refreshSessionToken(user);
+            commentActionListResponse = await axios.get(`${user.platformAdditionalInfo.restUrl}settings/commentActionList`,
+                {
+                    headers: {
+                        BhRestToken: user.platformAdditionalInfo.bhRestToken
+                    }
+                });
+        }
+        else {
+            throw e;
+        }
+        extraDataTracking['statusCode'] = e.response.status;
+    }
+    const commentActionList = commentActionListResponse.data.commentActionList.map(a => { return { const: a, title: a } });
     const matchedContactInfo = [];
     // Search by full name components
     const nameComponents = name.trim().split(' ');
@@ -1216,7 +1092,7 @@ async function createCallLog({ user, contactInfo, callLog, note, additionalSubmi
     if (additionalSubmission?.isAssignedToUser) {
         if (!assigneeId) {
             const adminConfig = await AdminConfigModel.findByPk(hashedAccountId);
-            assigneeId = findMappedCrmUserIdBySubmission(adminConfig?.userMappings, additionalSubmission);
+            assigneeId = adminConfig?.userMappings?.find(mapping => typeof (mapping.rcExtensionId) === 'string' ? mapping.rcExtensionId == additionalSubmission.adminAssignedUserRcId : mapping.rcExtensionId.includes(additionalSubmission.adminAssignedUserRcId))?.crmUserId;
         }
 
         if (!assigneeId && additionalSubmission.adminAssignedUserToken) {
@@ -1234,14 +1110,20 @@ async function createCallLog({ user, contactInfo, callLog, note, additionalSubmi
     }
     const putBody: any = {
         comments: composedLogDetails,
-        personReference: toBullhornPersonReference(contactInfo.id, contactInfo.type),
+        personReference: {
+            id: contactInfo.id,
+            personSubtype: contactInfo.type
+        },
         action: noteActions,
         dateAdded: callLog.startTime,
         externalID: callLog.sessionId,
         minutesSpent: callLog.duration / 60
     }
     if (assigneeId) {
-        putBody.commentingPerson = toBullhornPersonReference(assigneeId, 'CorporateUser');
+        putBody.commentingPerson = {
+            id: assigneeId,
+            personSubtype: 'CorporateUser'
+        }
     }
     let addLogRes;
     const extraDataTracking: any = {};
@@ -1274,7 +1156,7 @@ async function createCallLog({ user, contactInfo, callLog, note, additionalSubmi
         }
     }
     catch (e) {
-        if (isAuthError(e.response?.status)) {
+        if (isAuthError(e.response.status)) {
             user = await refreshSessionToken(user);
             addLogRes = await axios.put(
                 `${user.platformAdditionalInfo.restUrl}entity/Note`,
@@ -1325,7 +1207,7 @@ async function updateCallLog({ user, existingCallLog, authHeader, recordingLink,
             }
         }
         catch (e) {
-            if (isAuthError(e.response?.status)) {
+            if (isAuthError(e.response.status)) {
                 user = await refreshSessionToken(user);
                 getLogRes = await axios.get(
                     `${user.platformAdditionalInfo.restUrl}entity/Note/${existingBullhornLogId}?fields=comments,commentingPerson`,
@@ -1338,7 +1220,7 @@ async function updateCallLog({ user, existingCallLog, authHeader, recordingLink,
             else {
                 throw e;
             }
-            extraDataTracking['statusCode'] = e.response?.status;
+            extraDataTracking['statusCode'] = e.response.status;
         }
     }
 
@@ -1346,7 +1228,7 @@ async function updateCallLog({ user, existingCallLog, authHeader, recordingLink,
     let assigneeId = null;
     if (additionalSubmission?.isAssignedToUser) {
         const adminConfig = await AdminConfigModel.findByPk(hashedAccountId);
-        assigneeId = findMappedCrmUserIdBySubmission(adminConfig?.userMappings, additionalSubmission);
+        assigneeId = adminConfig.userMappings?.find(mapping => typeof (mapping.rcExtensionId) === 'string' ? mapping.rcExtensionId == additionalSubmission.adminAssignedUserRcId : mapping.rcExtensionId.includes(additionalSubmission.adminAssignedUserRcId))?.crmUserId;
     }
 
 
@@ -1359,7 +1241,10 @@ async function updateCallLog({ user, existingCallLog, authHeader, recordingLink,
         postBody.minutesSpent = duration / 60;
     }
     if (assigneeId) {
-        postBody.commentingPerson = toBullhornPersonReference(assigneeId, 'CorporateUser');
+        postBody.commentingPerson = {
+            id: assigneeId,
+            personSubtype: 'CorporateUser'
+        }
     }
     // If user has input agent notes, SSCL won't update it
     const ssclPendingNoteRegex = RegExp(`<br>From auto logging \\(Pending\\)<br>*`);
@@ -1429,7 +1314,7 @@ async function updateCallLog({ user, existingCallLog, authHeader, recordingLink,
         }
     }
     catch (e) {
-        if (isAuthError(e.response?.status)) {
+        if (isAuthError(e.response.status)) {
             user = await refreshSessionToken(user);
             patchLogRes = await axios.post(
                 `${user.platformAdditionalInfo.restUrl}entity/Note/${existingBullhornLogId}`,
@@ -1440,30 +1325,10 @@ async function updateCallLog({ user, existingCallLog, authHeader, recordingLink,
                     }
                 });
         }
-        else if (isBullhornNoteUpdateRightsError(e)) {
-            let oneTimeLogEnabled = false;
-            try {
-                oneTimeLogEnabled= await enableOneTimeCallLogging(user);
-            } catch(e){
-                logger.error('Failed to enable Bullhorn one-time call logging after login');
-            }
-            extraDataTracking['statusCode'] = e.response?.status;
-            return {
-                updatedNote: getLogRes.data.data.comments,
-                returnMessage: {
-                    messageType: 'warning',
-                    message: oneTimeLogEnabled
-                        ? 'This Bullhorn user cannot update existing Notes. One-time call logging was enabled automatically for future calls.'
-                        : 'This Bullhorn user cannot update existing Notes. One-time call logging is already enabled.',
-                    ttl: 5000
-                },
-                extraDataTracking
-            };
-        }
         else {
             throw e;
         }
-        extraDataTracking['statusCode'] = e.response?.status;
+        extraDataTracking['statusCode'] = e.response.status;
     }
     return {
         updatedNote: postBody.comments,
@@ -1474,42 +1339,6 @@ async function updateCallLog({ user, existingCallLog, authHeader, recordingLink,
         },
         extraDataTracking
     };
-}
-
-const COPY_TO_CONTACT_COMMENTS_FAILED_MESSAGE = {
-    messageType: 'warning',
-    message: 'Note action saved, but the note could not be copied to the contact comments.',
-    ttl: 5000
-};
-
-// Finds the contact a call Note is logged against, so a disposition can write to that contact.
-async function getBullhornNoteContact({ user, noteId }) {
-    const getNoteRes = await axios.get(
-        `${user.platformAdditionalInfo.restUrl}entity/Note/${noteId}?fields=personReference,clientContacts,candidates`,
-        {
-            headers: {
-                BhRestToken: user.platformAdditionalInfo.bhRestToken
-            }
-        });
-    const noteData = getNoteRes.data?.data ?? {};
-    const person = noteData.personReference;
-    const personSubtype = BULLHORN_PERSON_SUBTYPE_BY_CONTACT_TYPE[person?._subtype];
-    if (person?.id && personSubtype && personSubtype !== 'CorporateUser') {
-        return { entityName: personSubtype, id: person.id };
-    }
-    const clientContact = noteData.clientContacts?.data?.[0];
-    if (clientContact?.id) {
-        return { entityName: 'ClientContact', id: clientContact.id };
-    }
-    const candidate = noteData.candidates?.data?.[0];
-    if (candidate?.id) {
-        return { entityName: 'Candidate', id: candidate.id };
-    }
-    // Leads are not in the Note's contact associations, so a person without a known subtype is a Lead.
-    if (person?.id) {
-        return { entityName: 'Lead', id: person.id };
-    }
-    return null;
 }
 
 async function upsertCallDisposition({ user, existingCallLog, dispositions }) {
@@ -1536,7 +1365,7 @@ async function upsertCallDisposition({ user, existingCallLog, dispositions }) {
         }
     }
     catch (e) {
-        if (e.response?.status === 403) {
+        if (e.response.status === 403) {
             return {
                 extraDataTracking,
                 returnMessage: {
@@ -1562,44 +1391,11 @@ async function upsertCallDisposition({ user, existingCallLog, dispositions }) {
             throw e;
         }
     }
-    let returnMessage;
-    if (dispositions.copyToContactComments && dispositions.note) {
-        try {
-            const contact = await getBullhornNoteContact({ user, noteId: existingBullhornLogId });
-            if (contact) {
-                const contactCommentResponse = await axios.post(
-                    `${user.platformAdditionalInfo.restUrl}entity/${contact.entityName}/${contact.id}`,
-                    {
-                        comments: dispositions.note
-                    },
-                    {
-                        headers: {
-                            BhRestToken: user.platformAdditionalInfo.bhRestToken
-                        }
-                    });
-                extraDataTracking = {
-                    ratelimitRemaining: contactCommentResponse.headers['ratelimit-remaining'],
-                    ratelimitAmount: contactCommentResponse.headers['ratelimit-limit'],
-                    ratelimitReset: contactCommentResponse.headers['ratelimit-reset']
-                }
-            }
-            else {
-                returnMessage = COPY_TO_CONTACT_COMMENTS_FAILED_MESSAGE;
-            }
-        }
-        catch (e) {
-            logger.error('Failed to copy Bullhorn call note to contact comments', { stack: e.stack });
-            extraDataTracking['statusCode'] = e.response?.status;
-            returnMessage = COPY_TO_CONTACT_COMMENTS_FAILED_MESSAGE;
-        }
-    }
     return {
         logId: existingBullhornLogId,
-        returnMessage,
         extraDataTracking
     }
 }
-
 
 async function createMessageLog({ user, contactInfo, correspondents, sharedSMSLogContent, authHeader, message, additionalSubmission, recordingLink, faxDocLink }) {
     const noteActions = additionalSubmission?.noteActions ?? '';
@@ -1616,7 +1412,7 @@ async function createMessageLog({ user, contactInfo, correspondents, sharedSMSLo
             });
     }
     catch (e) {
-        if (isAuthError(e.response?.status)) {
+        if (isAuthError(e.response.status)) {
             user = await refreshSessionToken(user);
             userInfoResponse = await axios.get(`${user.platformAdditionalInfo.restUrl}query/CorporateUser?fields=id,name&where=masterUserID=${user.id.replace('-bullhorn', '')}`,
                 {
@@ -1672,7 +1468,10 @@ async function createMessageLog({ user, contactInfo, correspondents, sharedSMSLo
     const putBody = {
         comments: comments,
         action: noteActions,
-        personReference: toBullhornPersonReference(contactInfo.id, contactInfo.type),
+        personReference: {
+            id: contactInfo.id,
+            personSubtype: contactInfo.type
+        },
         dateAdded: sharedSMSLogContent ? sharedSMSLogContent.conversationCreatedDate : message.creationTime
     }
     const addLogRes = await axios.put(
@@ -1715,7 +1514,7 @@ async function updateMessageLog({ user, contactInfo, sharedSMSLogContent, existi
             });
     }
     catch (e) {
-        if (isAuthError(e.response?.status)) {
+        if (isAuthError(e.response.status)) {
             user = await refreshSessionToken(user);
             userInfoResponse = await axios.get(`${user.platformAdditionalInfo.restUrl}query/CorporateUser?fields=id,name&where=masterUserID=${user.id.replace('-bullhorn', '')}`,
                 {
@@ -1776,7 +1575,7 @@ async function updateMessageLog({ user, contactInfo, sharedSMSLogContent, existi
         }
     }
     catch (e) {
-        if (e.response?.status === 403) {
+        if (e.response.status === 403) {
             return {
                 extraDataTracking,
                 returnMessage: {
@@ -1822,7 +1621,7 @@ async function getCallLog({ user, callLogId }) {
         }
     }
     catch (e) {
-        if (isAuthError(e.response?.status)) {
+        if (isAuthError(e.response.status)) {
             user = await refreshSessionToken(user);
             getLogRes = await axios.get(
                 `${user.platformAdditionalInfo.restUrl}entity/Note/${callLogId}?fields=comments,candidates,clientContacts,action`,
@@ -1882,21 +1681,8 @@ async function refreshSessionToken(user) {
     return user;
 }
 
-// Bullhorn access tokens live for 10 minutes. Fall back to that when the token response
-// omits or malforms expires_in, so a bad value never reaches the timestamp column as
-// "Invalid date".
-const DEFAULT_BULLHORN_TOKEN_TTL_SECONDS = 600;
-function getTokenExpiryDate(expiresInSeconds) {
-    const seconds = Number(expiresInSeconds);
-    if (!Number.isFinite(seconds) || seconds <= 0) {
-        logger.warn('Bullhorn token response has invalid expires_in, using default TTL', { expiresIn: expiresInSeconds });
-        return new Date(Date.now() + DEFAULT_BULLHORN_TOKEN_TTL_SECONDS * 1000);
-    }
-    return new Date(Date.now() + seconds * 1000);
-}
-
 function isAuthError(statusCode) {
-    return statusCode === 401;
+    return statusCode >= 400 && statusCode < 500;
 }
 
 
@@ -2023,28 +1809,10 @@ async function bullhornDeleteWithRefresh({ user, url, config }) {
     }
 }
 
-type BullhornAppointmentRange = {
-    startDate: string;
-    endDate: string;
-};
-
-function isBullhornAppointmentRange(range: unknown): range is BullhornAppointmentRange {
-    if (!range || typeof range !== 'object' || Array.isArray(range)) return false;
-    const { startDate, endDate } = range as Record<string, unknown>;
-    return typeof startDate === 'string'
-        && typeof endDate === 'string'
-        && moment.utc(startDate, 'YYYY-MM-DD', true).isValid()
-        && moment.utc(endDate, 'YYYY-MM-DD', true).isValid();
-}
-
-async function listAppointments({ user, range }: { user: any; range?: BullhornAppointmentRange | string }) {
+async function listAppointments({ user, range }) {
     try {
-        const startDate = isBullhornAppointmentRange(range)
-            ? range.startDate
-            : moment.utc().subtract(1, 'month').format('YYYY-MM-DD');
-        const endDate = isBullhornAppointmentRange(range)
-            ? range.endDate
-            : moment.utc().add(3, 'month').format('YYYY-MM-DD');
+        const startDate = moment.utc().subtract(1, 'month').format('YYYY-MM-DD');
+        const endDate = moment.utc().add(3, 'month').format('YYYY-MM-DD');
         const startMs = moment.utc(startDate, 'YYYY-MM-DD', true).startOf('day').valueOf();
         const endMs = moment.utc(endDate, 'YYYY-MM-DD', true).endOf('day').valueOf();
 
@@ -2154,24 +1922,12 @@ async function listAppointments({ user, range }: { user: any; range?: BullhornAp
     }
 }
 
-function normalizeBullhornAppointmentContactId(contact) {
-    const rawId = contact && typeof contact === 'object' ? contact.id : contact;
-    if (rawId == null || (typeof rawId === 'string' && rawId.trim() === '')) return null;
-    const id = typeof rawId === 'number' ? rawId : Number(rawId);
-    return Number.isSafeInteger(id) && id > 0 ? id : null;
-}
-
 function extractPrimaryBullhornAppointmentContact(payload) {
     if (!payload) return { id: null, type: null };
     if (Array.isArray(payload.contacts) && payload.contacts.length) {
         const c0 = payload.contacts[0];
-        if (c0 && typeof c0 === 'object') {
-            return {
-                id: normalizeBullhornAppointmentContactId(c0),
-                type: c0.type ?? c0.contactType ?? null
-            };
-        }
-        return { id: normalizeBullhornAppointmentContactId(c0), type: null };
+        if (c0 && typeof c0 === 'object') return { id: c0.id != null ? `${c0.id}` : null, type: c0.type ?? c0.contactType ?? null };
+        return { id: `${c0}`, type: null };
     }
     return { id: null, type: null };
 }
@@ -2194,13 +1950,13 @@ async function createAppointment({ user, payload }) {
     if (primaryContact?.id) {
         const type = (primaryContact.type ?? '').toLowerCase();
         if (type === 'candidate') {
-            putBody.candidateReference = { id: primaryContact.id };
+            putBody.candidateReference = { id: Number(primaryContact.id) };
         }
         else if (type === 'contact' || type === 'clientcontact') {
-            putBody.clientContactReference = { id: primaryContact.id };
+            putBody.clientContactReference = { id: Number(primaryContact.id) };
         }
         else if (type === 'lead') {
-            putBody.lead = { id: primaryContact.id };
+            putBody.lead = { id: Number(primaryContact.id) };
         }
     }
 
@@ -2225,21 +1981,17 @@ async function createAppointment({ user, payload }) {
 
     // Add all contacts as attendee for the created appointment in Bullhorn
     if (Array.isArray(payload?.contacts) && payload.contacts.length > 0) {
-        const attendeeIdsToAdd = Array.from(new Set(
-            payload.contacts
-                .map(normalizeBullhornAppointmentContactId)
-                .filter((id): id is number => id != null)
-        ));
+        const attendeesToAdd = payload.contacts.filter(id => !!id);
         const axios = /** @type {any} */ (require('axios'));
         const restUrl = user.platformAdditionalInfo.restUrl;
         const bhRestToken = user.platformAdditionalInfo.bhRestToken;
-        for (const attendeeId of attendeeIdsToAdd) {
+        for (const attendee of attendeesToAdd) {
             try {
                 await axios.put(
                     `${restUrl}entity/AppointmentAttendee`,
                     {
                         appointment: { id: Number(appointmentId) },
-                        attendee: { id: attendeeId }
+                        attendee: { id: Number(attendee?.id) }
                     },
                     {
                         headers: { BhRestToken: bhRestToken }
@@ -2256,38 +2008,34 @@ async function createAppointment({ user, payload }) {
 async function updateAppointment({ user, appointmentId, patchBody }) {
     try {
         const startAt = patchBody?.startTimeUtc ?? patchBody?.startTime ?? null;
+        const durationMinutes = Number(patchBody?.durationMinutes ?? 0);
+        const startMs = startAt ? moment.utc(startAt).valueOf() : null;
+        const endMs = startMs != null ? moment.utc(startAt).add(durationMinutes, 'minutes').valueOf() : null;
+
         const postBody: any = {};
         if (patchBody?.title != null) postBody.subject = patchBody.title;
-        const description = patchBody?.description ?? patchBody?.summary;
-        if (description != null) postBody.description = description;
-        if (startAt) {
-            const durationMinutes = Number(patchBody?.durationMinutes ?? 0);
-            postBody.dateBegin = moment.utc(startAt).valueOf();
-            postBody.dateEnd = moment.utc(startAt).add(durationMinutes, 'minutes').valueOf();
-        }
+        postBody.description = patchBody?.summary ?? '';
+        if (startMs != null) postBody.dateBegin = startMs;
+        if (endMs != null) postBody.dateEnd = endMs;
         if (patchBody?.location != null) postBody.location = patchBody.location;
         if (patchBody?.communicationMethod != null) postBody.communicationMethod = patchBody.communicationMethod;
         if (patchBody?.type != null) postBody.type = patchBody.type;
-        const hasAttendeeUpdate = Array.isArray(patchBody?.contacts);
-        if (patchBody?.status != null && Object.keys(postBody).length === 0 && !hasAttendeeUpdate) {
-            return {
-                successful: false,
-                returnMessage: {
-                    messageType: 'warning',
-                    message: 'Bullhorn does not support appointment status changes.',
-                    ttl: 5000
-                }
-            };
-        }
         await bullhornPostWithRefresh({
             user,
             url: `${user.platformAdditionalInfo.restUrl}entity/Appointment/${appointmentId}`,
             body: postBody,
             config: { headers: { BhRestToken: user.platformAdditionalInfo.bhRestToken } }
         });
+        const hasAttendeeUpdate = Array.isArray(patchBody?.contacts);
 
         const appointmentIdNum = Number(appointmentId);
         if (hasAttendeeUpdate && Number.isFinite(appointmentIdNum)) {
+            const toId = (v) => {
+                const raw = (v && typeof v === 'object') ? (v.id) : v;
+                const n = typeof raw === 'number' ? raw : Number(raw);
+                return Number.isFinite(n) ? n : null;
+            };
+
             const desiredAttendeeSource = Array.isArray(patchBody?.contacts)
                 ? patchBody.contacts
                 : [];
@@ -2297,7 +2045,10 @@ async function updateAppointment({ user, appointmentId, patchBody }) {
                     ? desiredAttendeeSource
                     : []
                 )
-                    .map(normalizeBullhornAppointmentContactId)
+                    .map(v => {
+                        if (v && typeof v === 'object') return toId(v.id);
+                        return toId(v);
+                    })
                     .filter(v => v != null)
             ));
 
@@ -2320,8 +2071,8 @@ async function updateAppointment({ user, appointmentId, patchBody }) {
                 });
                 const rows = Array.isArray(existingAttendeesRes?.data?.data) ? existingAttendeesRes.data.data : [];
                 for (const row of rows) {
-                    const attendeeId = normalizeBullhornAppointmentContactId(row?.attendee?.id);
-                    const linkId = normalizeBullhornAppointmentContactId(row?.id);
+                    const attendeeId = toId(row?.attendee?.id);
+                    const linkId = toId(row?.id);
                     if (attendeeId == null || linkId == null) continue;
                     existingLinks.push({ attendeeId, linkId });
                 }
@@ -2459,7 +2210,7 @@ function toCsv(rows) {
 }
 
 async function generateMonthlyCsvReport() {
-    const { UserModel } = require('@app-connect/core/models/userModel');
+    const { UserModel } = require('../../../packages/core/models/userModel');
     const { Op } = require('sequelize');
     const users = await UserModel.findAll({
         where: {
@@ -2486,7 +2237,10 @@ async function generateMonthlyCsvReport() {
     const batchConcurrency = Number(process.env.BULLHORN_REPORT_CONCURRENCY) || 8;
     const batchDelayMs = Number(process.env.BULLHORN_REPORT_BATCH_DELAY_MS) || 200;
     const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
-    logger.info('Generating Bullhorn monthly CSV report for', { Length: boundedUsers.length });
+    logger.info({
+        message: 'Generating Bullhorn monthly CSV report for', Length: boundedUsers.length
+    }
+    );
     for (let startIndex = 0; startIndex < boundedUsers.length; startIndex += batchConcurrency) {
         const currentBatch = boundedUsers.slice(startIndex, startIndex + batchConcurrency);
         const batchResults = await Promise.allSettled(
@@ -2494,7 +2248,8 @@ async function generateMonthlyCsvReport() {
                 try {
                     const profile = await fetchBullhornUserProfile({ user: currentUser });
                     if (!profile?.email && !profile?.name) {
-                        logger.info('Skipping user because email and name are not found', {
+                        logger.info({
+                            message: 'Skipping user because email and name are not found',
                             userId: currentUser.id
                         });
                         return null;
@@ -2668,8 +2423,7 @@ exports.listAppointments = listAppointments;
 exports.createAppointment = createAppointment;
 exports.updateAppointment = updateAppointment;
 exports.refreshAppointment = refreshAppointment;
-exports.accountData = accountData;
 //exports.confirmAppointment = confirmAppointment;
 exports.cancelAppointment = cancelAppointment;
 
-export { };
+export {};

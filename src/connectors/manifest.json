@@ -7,72 +7,109 @@
   },
   "platforms": {
     "pipedrive": {
+      "environment": {
+        "type": "dynamic",
+        "urlIdentifier": "*.pipedrive.com",
+        "instructions": [
+          "Login to your Pipedrive account",
+          "Copy the whole url and paste it here"
+        ]
+      },
+      "developer": {
+        "name": "RingCentral Labs",
+        "url": "https://labs.ringcentral.com"
+      },
+      "urlIdentifier": "*.pipedrive.com",
+      "logoUrl": "https://raw.githubusercontent.com/ringcentral/rc-unified-crm-extension/main/docs/img/CRMLogos/Pipedrive_logo.png",
+      "documentationUrl": "https://ringcentral.github.io/rc-unified-crm-extension/crm/pipedrive/",
+      "releaseNotesUrl": "https://ringcentral.github.io/rc-unified-crm-extension/release-notes/",
+      "getSupportUrl": "https://community.ringcentral.com/topic/new?fid=22",
+      "writeReviewUrl": "https://chromewebstore.google.com/detail/ringcentral-crm-extension/kkhkjhafgdlihndcbnebljipgkandkhh/reviews",
+      "name": "pipedrive",
+      "embedUrls": [
+        "https://*.pipedrive.com/*"
+      ],
+      "serverSideLogging": {
+        "url": "https://crm-logging.labs.ringcentral.com",
+        "useAdminAssignedUserToken": false,
+        "enableUserMapping": true
+      },
+      "displayName": "Pipedrive",
+      "auth": {
+        "type": "oauth",
+        "oauth": {
+          "authUrl": "https://oauth.pipedrive.com/oauth/authorize",
+          "clientId": "5d4736e322561f57",
+          "redirectUri": "https://unified-crm-extension.labs.ringcentral.com/pipedrive-redirect"
+        }
+      },
+      "canOpenLogPage": false,
+      "contactPageUrl": "https://{hostname}/person/{contactId}",
+      "logPageUrl": "https://{hostname}/activities/{logId}",
+      "settings": [],
       "page": {
-        "useContactSearch": true,
-        "messageLog": {
+        "callLog": {
           "additionalFields": [
             {
+              "const": "deals",
               "title": "Deal",
               "type": "selection",
-              "const": "deals",
               "contactDependent": true
             },
             {
               "const": "leadWarning",
-              "title": "Lead warning",
-              "description": "Lead assignment will be overridden by Deal assignment if any",
-              "type": "warning"
-            },
-            {
-              "const": "leads",
-              "title": "Lead",
-              "contactDependent": true,
-              "type": "selection"
-            }
-          ]
-        },
-        "callLog": {
-          "logPageUrl": "https://{hostname}/activities/{logId}",
-          "canOpenLogPage": false,
-          "additionalFields": [
-            {
-              "type": "selection",
-              "contactDependent": true,
-              "const": "deals",
-              "title": "Deal"
-            },
-            {
               "type": "warning",
-              "const": "leadWarning",
               "title": "Lead warning",
               "description": "Lead assignment will be overridden by Deal assignment if any"
             },
             {
-              "title": "Lead",
               "const": "leads",
+              "title": "Lead",
+              "type": "selection",
+              "contactDependent": true
+            }
+          ]
+        },
+        "messageLog": {
+          "additionalFields": [
+            {
+              "const": "deals",
+              "title": "Deal",
+              "type": "selection",
+              "contactDependent": true
+            },
+            {
+              "const": "leadWarning",
+              "type": "warning",
+              "title": "Lead warning",
+              "description": "Lead assignment will be overridden by Deal assignment if any"
+            },
+            {
+              "const": "leads",
+              "title": "Lead",
               "type": "selection",
               "contactDependent": true
             }
           ]
         },
         "feedback": {
+          "url": "https://docs.google.com/forms/d/e/1FAIpQLSd3vF5MVJ5RAo1Uldy0EwsibGR8ZVucPW4E3JUnyAkHz2_Zpw/viewform?usp=pp_url&entry.912199227={score}&entry.2052354973={crmName}&entry.844920872={feedback}&entry.1467064016={userName}&entry.1822789675={userEmail}&entry.800026675={version}",
           "elements": [
             {
+              "const": "pageDescription",
               "title": "RingCentral App Connect is currently in beta. We welcome any problem reports, feedback, ideas and feature requests you may have.",
-              "bold": false,
               "type": "string",
-              "const": "pageDescription"
+              "bold": false
             },
             {
+              "const": "scoreDescription",
               "title": "How likely are you to recommend the App Connect to a friend or colleague?",
               "type": "string",
-              "const": "scoreDescription",
               "bold": true
             },
             {
-              "required": true,
-              "title": "Score from 1 to 10",
               "const": "score",
+              "title": "Score from 1 to 10",
               "type": "selection",
               "selections": [
                 {
@@ -96,235 +133,16 @@
                   "title": "5"
                 },
                 {
-                  "title": "6",
-                  "const": "6"
+                  "const": "6",
+                  "title": "6"
                 },
                 {
-                  "title": "7",
-                  "const": "7"
+                  "const": "7",
+                  "title": "7"
                 },
                 {
-                  "title": "8",
-                  "const": "8"
-                },
-                {
-                  "title": "9",
-                  "const": "9"
-                },
-                {
-                  "const": "10",
-                  "title": "10"
-                }
-              ]
-            },
-            {
-              "type": "inputField",
-              "const": "feedback",
-              "placeholder": "Please share your feedback...",
-              "required": true,
-              "title": "Feedback"
-            }
-          ],
-          "url": "https://docs.google.com/forms/d/e/1FAIpQLSd3vF5MVJ5RAo1Uldy0EwsibGR8ZVucPW4E3JUnyAkHz2_Zpw/viewform?usp=pp_url&entry.912199227={score}&entry.2052354973={crmName}&entry.844920872={feedback}&entry.1467064016={userName}&entry.1822789675={userEmail}&entry.800026675={version}"
-        },
-        "disableContactCache": false
-      },
-      "contactPageUrl": "https://{hostname}/person/{contactId}",
-      "getSupportUrl": "https://community.ringcentral.com/topic/new?fid=22",
-      "documentationUrl": "https://ringcentral.github.io/rc-unified-crm-extension/crm/pipedrive/",
-      "developerInfo": {
-        "name": "RingCentral Labs",
-        "websiteUrl": "https://appconnect.labs.ringcentral.com/"
-      },
-      "auth": {
-        "oauth": {
-          "redirectUri": "https://unified-crm-extension.labs.ringcentral.com/pipedrive-redirect",
-          "authUrl": "https://oauth.pipedrive.com/oauth/authorize",
-          "clientId": "5d4736e322561f57"
-        },
-        "type": "oauth",
-        "apiKey": {
-          "page": {
-            "title": "API key authentication",
-            "content": [
-              {
-                "required": true,
-                "const": "apiKey",
-                "type": "string",
-                "title": "API key"
-              }
-            ]
-          }
-        }
-      },
-      "description": "",
-      "useLicense": false,
-      "environment": {
-        "instructions": [
-          "Login to your Pipedrive account",
-          "Copy the whole url and paste it here"
-        ],
-        "urlIdentifier": "*.pipedrive.com",
-        "type": "dynamic"
-      },
-      "adminSettings": [
-        {
-          "accountDataKey": "activityTypes",
-          "name": "Call activity type",
-          "defaultValue": "",
-          "type": "option",
-          "id": "callActivityType"
-        },
-        {
-          "type": "option",
-          "accountDataKey": "activityTypes",
-          "defaultValue": "",
-          "id": "smsActivityType",
-          "name": "SMS activity type"
-        }
-      ],
-      "version": "2.0.0",
-      "redirectUri": "https://ringcentral.github.io/ringcentral-embeddable/redirect.html",
-      "logPageUrl": "https://{hostname}/activities/{logId}",
-      "contactTypes": [],
-      "enableExtensionNumberLoggingSetting": false,
-      "embedUrls": [
-        "https://*.pipedrive.com/*"
-      ],
-      "embeddedOnCrmPage": {},
-      "supportReportIssue": true,
-      "logoUrl": "https://raw.githubusercontent.com/ringcentral/rc-unified-crm-extension/main/docs/img/CRMLogos/Pipedrive_logo.png",
-      "settings": [],
-      "enableFallbackContactPageUrl": false,
-      "serverUrl": "https://unified-crm-extension.labs.ringcentral.com",
-      "canOpenLogPage": false,
-      "writeReviewUrl": "https://chromewebstore.google.com/detail/ringcentral-crm-extension/kkhkjhafgdlihndcbnebljipgkandkhh/reviews",
-      "logFormat": "text/html",
-      "name": "pipedrive",
-      "releaseNotesUrl": "https://ringcentral.github.io/rc-unified-crm-extension/release-notes/",
-      "serverSideLogging": {
-        "enableUserMapping": true,
-        "url": "https://crm-logging.labs.ringcentral.com",
-        "useAdminAssignedUserToken": true
-      },
-      "displayName": "Pipedrive",
-      "fallbackContactPageUrl": "",
-      "developer": {
-        "name": "RingCentral Labs",
-        "url": "https://labs.ringcentral.com"
-      }
-    },
-    "insightly": {
-      "releaseNotesUrl": "https://ringcentral.github.io/rc-unified-crm-extension/release-notes/",
-      "fallbackContactPageUrl": "",
-      "environment": {
-        "urlIdentifier": "*.insightly.com",
-        "type": "dynamic",
-        "instructions": [
-          "Please log in to Insightly ",
-          "Copy and paste the URL from your browser's address bar into the field below"
-        ]
-      },
-      "documentationUrl": "https://ringcentral.github.io/rc-unified-crm-extension/crm/insightly/",
-      "version": "2.0.0",
-      "serverUrl": "https://unified-crm-extension.labs.ringcentral.com",
-      "contactPageUrl": "https://{hostname}/list/{contactType}/?blade=/details/{contactType}/{contactId}",
-      "useLicense": false,
-      "description": "",
-      "logPageUrl": "https://{hostname}/list/{contactType}/?blade=/details/Event/{logId}",
-      "getSupportUrl": "https://community.ringcentral.com/topic/new?fid=22",
-      "embedUrls": [
-        "https://*.insightly.com/*"
-      ],
-      "page": {
-        "callLog": {
-          "canOpenLogPage": true,
-          "logPageUrl": "https://{hostname}/list/{contactType}/?blade=/details/Event/{logId}",
-          "additionalFields": [
-            {
-              "title": "Organisation",
-              "const": "organisation",
-              "type": "selection",
-              "contactDependent": true
-            },
-            {
-              "type": "selection",
-              "title": "Opportunity",
-              "contactDependent": true,
-              "const": "opportunity"
-            },
-            {
-              "const": "project",
-              "type": "selection",
-              "title": "Project",
-              "contactDependent": true
-            },
-            {
-              "description": "",
-              "contactDependent": false,
-              "title": "test",
-              "type": "selection",
-              "const": "test",
-              "uiSchema": {
-                "ui:widget": "AutocompleteWidget",
-                "ui:placeholder": "Start typing a RingCentral user name..."
-              }
-            }
-          ]
-        },
-        "disableContactCache": false,
-        "feedback": {
-          "url": "https://docs.google.com/forms/d/e/1FAIpQLSd3vF5MVJ5RAo1Uldy0EwsibGR8ZVucPW4E3JUnyAkHz2_Zpw/viewform?usp=pp_url&entry.912199227={score}&entry.2052354973={crmName}&entry.844920872={feedback}&entry.1467064016={userName}&entry.1822789675={userEmail}&entry.800026675={version}",
-          "elements": [
-            {
-              "title": "RingCentral App Connect is currently in beta. We welcome any problem reports, feedback, ideas and feature requests you may have.",
-              "const": "pageDescription",
-              "bold": false,
-              "type": "string"
-            },
-            {
-              "bold": true,
-              "title": "How likely are you to recommend the App Connect to a friend or colleague?",
-              "const": "scoreDescription",
-              "type": "string"
-            },
-            {
-              "title": "Score from 1 to 10",
-              "const": "score",
-              "type": "selection",
-              "required": true,
-              "selections": [
-                {
-                  "const": "1",
-                  "title": "1"
-                },
-                {
-                  "title": "2",
-                  "const": "2"
-                },
-                {
-                  "const": "3",
-                  "title": "3"
-                },
-                {
-                  "title": "4",
-                  "const": "4"
-                },
-                {
-                  "const": "5",
-                  "title": "5"
-                },
-                {
-                  "title": "6",
-                  "const": "6"
-                },
-                {
-                  "title": "7",
-                  "const": "7"
-                },
-                {
-                  "title": "8",
-                  "const": "8"
+                  "const": "8",
+                  "title": "8"
                 },
                 {
                   "const": "9",
@@ -334,330 +152,178 @@
                   "const": "10",
                   "title": "10"
                 }
-              ]
+              ],
+              "required": true
             },
             {
-              "placeholder": "Please share your feedback...",
               "const": "feedback",
-              "type": "inputField",
               "title": "Feedback",
+              "type": "inputField",
+              "placeholder": "Please share your feedback...",
               "required": true
             }
           ]
         },
-        "useContactSearch": true,
-        "messageLog": {
-          "additionalFields": [
-            {
-              "type": "selection",
-              "const": "organization",
-              "contactDependent": true,
-              "title": "Organisation"
-            },
-            {
-              "const": "opportunity",
-              "contactDependent": true,
-              "title": "Opportunity",
-              "type": "selection"
-            },
-            {
-              "title": "Project",
-              "type": "selection",
-              "contactDependent": true,
-              "const": "project"
-            }
-          ]
+        "useContactSearch": true
+      }
+    },
+    "insightly": {
+      "environment": {
+        "type": "dynamic",
+        "urlIdentifier": "*.insightly.com",
+        "instructions": [
+          "Login to your Insightly account",
+          "Copy the whole url and paste it here"
+        ]
+      },
+      "urlIdentifier": "*.insightly.com",
+      "developer": {
+        "name": "RingCentral Labs",
+        "url": "https://labs.ringcentral.com"
+      },
+      "logoUrl": "https://raw.githubusercontent.com/ringcentral/rc-unified-crm-extension/main/docs/img/CRMLogos/Insightly_logo.png",
+      "documentationUrl": "https://ringcentral.github.io/rc-unified-crm-extension/crm/insightly/",
+      "releaseNotesUrl": "https://ringcentral.github.io/rc-unified-crm-extension/release-notes/",
+      "getSupportUrl": "https://community.ringcentral.com/topic/new?fid=22",
+      "writeReviewUrl": "https://chromewebstore.google.com/detail/ringcentral-crm-extension/kkhkjhafgdlihndcbnebljipgkandkhh/reviews",
+      "name": "insightly",
+      "embedUrls": [
+        "https://*.insightly.com/*"
+      ],
+      "serverSideLogging": {
+        "url": "https://crm-logging.labs.ringcentral.com",
+        "useAdminAssignedUserToken": true,
+        "enableUserMapping": true
+      },
+      "displayName": "Insightly",
+      "auth": {
+        "type": "apiKey",
+        "apiKey": {
+          "page": {
+            "title": "Insightly",
+            "warning": "To manually connect, please go to Insightly User Settings and then copy info in API section over.",
+            "content": [
+              {
+                "const": "insightlyGetApiKey",
+                "title": "Get API Key",
+                "type": "string",
+                "uiSchema": {
+                  "ui:field": "button",
+                  "ui:variant": "contained",
+                  "ui:fullWidth": true
+                }
+              },
+              {
+                "const": "apiKey",
+                "title": "apiKey",
+                "type": "string",
+                "required": true
+              },
+              {
+                "const": "apiUrl",
+                "title": "apiUrl",
+                "type": "string",
+                "required": true
+              }
+            ]
+          }
         }
       },
-      "developerInfo": {
-        "name": "RingCentral Labs",
-        "websiteUrl": "https://appconnect.labs.ringcentral.com/"
-      },
+      "canOpenLogPage": true,
+      "contactPageUrl": "https://{hostname}/list/{contactType}/?blade=/details/{contactType}/{contactId}",
+      "logPageUrl": "https://{hostname}/list/{contactType}/?blade=/details/Event/{logId}",
       "contactTypes": [
         {
           "display": "Lead",
           "value": "lead"
         },
         {
-          "value": "contact",
-          "display": "Contact"
+          "display": "Contact",
+          "value": "contact"
         }
       ],
-      "developer": {
-        "name": "RingCentral Labs",
-        "url": "https://labs.ringcentral.com"
-      },
-      "auth": {
-        "type": "apiKey",
-        "oauth": {
-          "customState": "",
-          "clientId": "",
-          "authUrl": "",
-          "redirectUri": "https://ringcentral.github.io/ringcentral-embeddable/redirect.html",
-          "scope": ""
-        },
-        "apiKey": {
-          "page": {
-            "title": "Insightly",
-            "content": [
-              {
-                "type": "string",
-                "const": "insightlyGetApiKey",
-                "title": "Get API Key",
-                "uiSchema": {
-                  "ui:fullWidth": true,
-                  "ui:variant": "contained",
-                  "ui:field": "button"
-                }
-              },
-              {
-                "type": "string",
-                "required": true,
-                "const": "apiKey",
-                "title": "apiKey"
-              },
-              {
-                "type": "string",
-                "required": true,
-                "const": "apiUrl",
-                "title": "apiUrl"
-              }
-            ],
-            "warning": "To manually connect, please go to Insightly User Settings and then copy info in API section over."
-          }
-        }
-      },
-      "serverSideLogging": {
-        "useAdminAssignedUserToken": true,
-        "url": "https://crm-logging.labs.ringcentral.com",
-        "enableUserMapping": true
-      },
       "settings": [
         {
+          "id": "insightlyOptions",
           "type": "section",
           "name": "Insightly options",
           "items": [
             {
+              "id": "extraPhoneFieldWarning",
               "name": "Extra phone field warning",
               "type": "warning",
-              "id": "extraPhoneFieldWarning",
               "value": "Warning: extra phone fields will slightly slow the contact match process"
             },
             {
+              "id": "insightlyExtraPhoneFieldNameForContact",
               "type": "inputField",
               "name": "Extra phone field name for contact",
-              "id": "insightlyExtraPhoneFieldNameForContact",
               "description": "The name of the extra phone field to search for contacts in Insightly. Separate multiple fields with comma.",
               "defaultValue": ""
             },
             {
-              "description": "The name of the extra phone field to search for leads in Insightly. Separate multiple fields with comma.",
               "id": "insightlyExtraPhoneFieldNameForLead",
               "type": "inputField",
               "name": "Extra phone field name for lead",
+              "description": "The name of the extra phone field to search for leads in Insightly. Separate multiple fields with comma.",
               "defaultValue": ""
             }
-          ],
-          "id": "insightlyOptions"
-        }
-      ],
-      "logoUrl": "https://raw.githubusercontent.com/ringcentral/rc-unified-crm-extension/main/docs/img/CRMLogos/Insightly_logo.png",
-      "logFormat": "text/plain",
-      "name": "insightly",
-      "supportReportIssue": true,
-      "writeReviewUrl": "https://chromewebstore.google.com/detail/ringcentral-crm-extension/kkhkjhafgdlihndcbnebljipgkandkhh/reviews",
-      "displayName": "Insightly",
-      "embeddedOnCrmPage": {},
-      "enableFallbackContactPageUrl": false,
-      "enableExtensionNumberLoggingSetting": false,
-      "canOpenLogPage": true,
-      "redirectUri": "https://ringcentral.github.io/ringcentral-embeddable/redirect.html"
-    },
-    "clio": {
-      "enableFallbackContactPageUrl": false,
-      "contactPageUrl": "https://{hostname}/nc/#/contacts/{contactId}",
-      "canOpenLogPage": true,
-      "auth": {
-        "apiKey": {
-          "page": {
-            "title": "API key authentication",
-            "content": [
-              {
-                "required": true,
-                "title": "API key",
-                "type": "string",
-                "const": "apiKey"
-              }
-            ]
-          }
-        },
-        "oauth": {
-          "authUrl": "https://app.clio.com/oauth/authorize",
-          "redirectUri": "https://ringcentral.github.io/ringcentral-embeddable/redirect.html",
-          "clientId": "JxK4GglGRoZnWoKA4sSLoXa5PHA2E6Mjisv3iIMY"
-        },
-        "type": "oauth"
-      },
-      "developerInfo": {
-        "name": "RingCentral Labs",
-        "websiteUrl": "https://appconnect.labs.ringcentral.com/"
-      },
-      "serverSideLogging": {
-        "url": "https://crm-logging.labs.ringcentral.com",
-        "useAdminAssignedUserToken": true,
-        "enableUserMapping": true
-      },
-      "isSelectedMessageLogSupported": true,
-      "contactTypes": [
-        {
-          "display": "Person",
-          "value": "Person"
-        },
-        {
-          "value": "Company",
-          "display": "Company"
-        }
-      ],
-      "settings": [
-        {
-          "name": "Clio options",
-          "items": [
-            {
-              "type": "option",
-              "defaultValue": "billable",
-              "options": [
-                {
-                  "name": "Billable",
-                  "id": "billable"
-                },
-                {
-                  "id": "non-billable",
-                  "name": "Non-billable"
-                }
-              ],
-              "helper": "Set whether time entries relating to phone calls are billable or not by default",
-              "name": "Default phone call billable status",
-              "id": "clioDefaultNonBillableTick"
-            },
-            {
-              "name": "Default SMS billable status",
-              "helper": "Set whether time entries relating to SMS correspondence are billable or not by default",
-              "options": [
-                {
-                  "name": "Billable",
-                  "id": "billable"
-                },
-                {
-                  "name": "Non-billable",
-                  "id": "non-billable"
-                }
-              ],
-              "id": "smsTimeTrackingDefaultBillable",
-              "defaultValue": "billable",
-              "type": "option"
-            },
-            {
-              "type": "boolean",
-              "id": "smsTimeTrackingEnabled",
-              "description": "Track and record time spent communicating over SMS",
-              "name": "SMS time tracking",
-              "defaultValue": false
-            },
-            {
-              "defaultValue": true,
-              "description": "Create and update Clio time entries when logging calls",
-              "type": "boolean",
-              "id": "clioTimeEntriesEnabled",
-              "name": "Phone Call Time entries"
-            },
-            {
-              "type": "inputField",
-              "id": "smsTimeTrackingMinimumDuration",
-              "defaultValue": "30",
-              "helper": "Set the minimum time duration (in seconds) for SMS correspondence (e.g., 30 for 30 seconds, 360 for 6 minutes)",
-              "name": "Minimum SMS billable duration",
-              "placeholder": "30"
-            },
-            {
-              "name": "See closed matters",
-              "type": "boolean",
-              "id": "clioSeeClosedMatters",
-              "defaultValue": false,
-              "description": "Show closed matters in the matter selection dropdown"
-            }
-          ],
-          "type": "section",
-          "id": "clioOptions"
-        }
-      ],
-      "embeddedOnCrmPage": {},
-      "redirectUri": "https://ringcentral.github.io/ringcentral-embeddable/redirect.html",
-      "displayName": "Clio",
-      "override": [
-        {
-          "overrideObjects": [
-            {
-              "path": "auth.oauth.authUrl",
-              "value": "https://au.app.clio.com/oauth/authorize"
-            },
-            {
-              "path": "auth.oauth.clientId",
-              "value": "74rCbGWW1bUIMd2Zgz07baA29dAtZoH1Wsu7xgkb"
-            }
-          ],
-          "triggerValue": "au.app.clio.com",
-          "triggerType": "hostname"
-        },
-        {
-          "triggerValue": "eu.app.clio.com",
-          "triggerType": "hostname",
-          "overrideObjects": [
-            {
-              "path": "auth.oauth.authUrl",
-              "value": "https://eu.app.clio.com/oauth/authorize"
-            },
-            {
-              "value": "p0c2TY3v8kw8XVxvc326AGug9uWywbm9nT8iEN2S",
-              "path": "auth.oauth.clientId"
-            }
-          ]
-        },
-        {
-          "triggerType": "hostname",
-          "triggerValue": "ca.app.clio.com",
-          "overrideObjects": [
-            {
-              "value": "https://ca.app.clio.com/oauth/authorize",
-              "path": "auth.oauth.authUrl"
-            },
-            {
-              "value": "jcy0BQTrQKOespMA7hoxfCxRY7keRQRVndOxrEyC",
-              "path": "auth.oauth.clientId"
-            }
           ]
         }
       ],
-      "writeReviewUrl": "https://chromewebstore.google.com/detail/ringcentral-crm-extension/kkhkjhafgdlihndcbnebljipgkandkhh/reviews",
-      "embedUrls": [
-        "https://*.clio.com/*"
-      ],
-      "releaseNotesUrl": "https://ringcentral.github.io/rc-unified-crm-extension/release-notes/",
-      "fallbackContactPageUrl": "",
-      "useLicense": false,
-      "getSupportUrl": "https://community.ringcentral.com/topic/new?fid=22",
-      "enableExtensionNumberLoggingSetting": false,
-      "urlIdentifier": "*app.clio.com",
-      "logoUrl": "https://raw.githubusercontent.com/ringcentral/rc-unified-crm-extension/main/docs/img/CRMLogos/Clio_Logo.png",
-      "logPageUrl": "https://{hostname}/nc/#/contacts/{contactId}/communications",
       "page": {
+        "callLog": {
+          "additionalFields": [
+            {
+              "const": "organisation",
+              "title": "Organisation",
+              "type": "selection",
+              "contactDependent": true
+            },
+            {
+              "const": "opportunity",
+              "title": "Opportunity",
+              "type": "selection",
+              "contactDependent": true
+            },
+            {
+              "const": "project",
+              "title": "Project",
+              "type": "selection",
+              "contactDependent": true
+            }
+          ]
+        },
+        "messageLog": {
+          "additionalFields": [
+            {
+              "const": "organization",
+              "title": "Organisation",
+              "type": "selection",
+              "contactDependent": true
+            },
+            {
+              "const": "opportunity",
+              "title": "Opportunity",
+              "type": "selection",
+              "contactDependent": true
+            },
+            {
+              "const": "project",
+              "title": "Project",
+              "type": "selection",
+              "contactDependent": true
+            }
+          ]
+        },
         "feedback": {
           "url": "https://docs.google.com/forms/d/e/1FAIpQLSd3vF5MVJ5RAo1Uldy0EwsibGR8ZVucPW4E3JUnyAkHz2_Zpw/viewform?usp=pp_url&entry.912199227={score}&entry.2052354973={crmName}&entry.844920872={feedback}&entry.1467064016={userName}&entry.1822789675={userEmail}&entry.800026675={version}",
           "elements": [
             {
-              "bold": false,
-              "type": "string",
+              "const": "pageDescription",
               "title": "RingCentral App Connect is currently in beta. We welcome any problem reports, feedback, ideas and feature requests you may have.",
-              "const": "pageDescription"
+              "type": "string",
+              "bold": false
             },
             {
               "const": "scoreDescription",
@@ -666,14 +332,17 @@
               "bold": true
             },
             {
+              "const": "score",
+              "title": "Score from 1 to 10",
+              "type": "selection",
               "selections": [
                 {
                   "const": "1",
                   "title": "1"
                 },
                 {
-                  "title": "2",
-                  "const": "2"
+                  "const": "2",
+                  "title": "2"
                 },
                 {
                   "const": "3",
@@ -684,132 +353,51 @@
                   "title": "4"
                 },
                 {
-                  "title": "5",
-                  "const": "5"
+                  "const": "5",
+                  "title": "5"
                 },
                 {
                   "const": "6",
                   "title": "6"
                 },
                 {
-                  "title": "7",
-                  "const": "7"
+                  "const": "7",
+                  "title": "7"
                 },
                 {
                   "const": "8",
                   "title": "8"
                 },
                 {
-                  "title": "9",
-                  "const": "9"
+                  "const": "9",
+                  "title": "9"
                 },
                 {
-                  "title": "10",
-                  "const": "10"
+                  "const": "10",
+                  "title": "10"
                 }
               ],
-              "title": "Score from 1 to 10",
-              "const": "score",
-              "type": "selection",
               "required": true
             },
             {
               "const": "feedback",
-              "required": true,
-              "placeholder": "Please share your feedback...",
+              "title": "Feedback",
               "type": "inputField",
-              "title": "Feedback"
+              "placeholder": "Please share your feedback...",
+              "required": true
             }
           ]
         },
-        "useContactSearch": true,
-        "disableContactCache": false,
-        "messageLog": {
-          "additionalFields": [
-            {
-              "title": "Matter",
-              "const": "matters",
-              "type": "selection",
-              "contactDependent": true
-            }
-          ]
-        },
-        "appointment": {
-          "canOpenAppointmentPage": true,
-          "status": {
-            "value": [
-              "Scheduled"
-            ],
-            "isVisible": true
-          },
-          "emailMandatoryInAttendee": true,
-          "titleField": {
-            "value": "Title",
-            "isVisible": true
-          },
-          "filterStatus": {
-            "value": [
-              "All",
-              "Scheduled"
-            ]
-          },
-          "title": "Event",
-          "appointmentPageUrl": "https://{hostname}/nc/#/calendars",
-          "supported": true,
-          "showConfirm": false
-        },
-        "callLog": {
-          "logPageUrl": "https://{hostname}/nc/#/contacts/{contactId}/communications",
-          "additionalFields": [
-            {
-              "title": "Matter",
-              "const": "matters",
-              "type": "selection",
-              "contactDependent": true
-            },
-            {
-              "type": "selection",
-              "defaultSettingId": "clioOptions",
-              "const": "billableStatus",
-              "description": "Set whether time entries relating to phone calls are billable or not by default",
-              "required": false,
-              "includeNoneOption": false,
-              "title": "Billable status",
-              "defaultSettingValues": {
-                "inboundCall": {
-                  "settingId": "clioDefaultNonBillableTick"
-                },
-                "outboundCall": {
-                  "settingId": "clioDefaultNonBillableTick"
-                }
-              },
-              "contactDependent": false,
-              "options": [
-                {
-                  "const": "billable",
-                  "title": "Billable"
-                },
-                {
-                  "const": "non-billable",
-                  "title": "Non-billable"
-                }
-              ]
-            }
-          ],
-          "canOpenLogPage": true
-        }
-      },
-      "supportReportIssue": true,
-      "trackSmsTypingDuration": true,
-      "serverUrl": "https://unified-crm-extension.labs.ringcentral.com",
-      "description": "",
-      "logFormat": "text/plain",
-      "version": "2.0.0",
+        "useContactSearch": true
+      }
+    },
+    "clio": {
       "environment": {
+        "type": "selectable",
         "selections": [
           {
-            "name": "US",
-            "const": "https://app.clio.com"
+            "const": "https://app.clio.com",
+            "name": "US"
           },
           {
             "const": "https://eu.app.clio.com",
@@ -820,319 +408,193 @@
             "name": "AU"
           },
           {
-            "name": "CA",
-            "const": "https://ca.app.clio.com"
+            "const": "https://ca.app.clio.com",
+            "name": "CA"
           }
-        ],
-        "instructions": [
-          "Select your region in the menu below"
-        ],
-        "type": "selectable"
+        ]
       },
-      "name": "clio",
-      "documentationUrl": "https://ringcentral.github.io/rc-unified-crm-extension/crm/clio/",
+      "urlIdentifier": "*app.clio.com",
       "developer": {
-        "url": "https://labs.ringcentral.com",
-        "name": "RingCentral Labs"
-      }
-    },
-    "redtail": {
-      "auth": {
-        "oauth": {
-          "clientId": "",
-          "authUrl": "",
-          "customState": "",
-          "scope": "",
-          "redirectUri": "https://ringcentral.github.io/ringcentral-embeddable/redirect.html"
+        "name": "RingCentral Labs",
+        "url": "https://labs.ringcentral.com"
+      },
+      "logoUrl": "https://raw.githubusercontent.com/ringcentral/rc-unified-crm-extension/main/docs/img/CRMLogos/Clio_Logo.png",
+      "documentationUrl": "https://ringcentral.github.io/rc-unified-crm-extension/crm/clio/",
+      "releaseNotesUrl": "https://ringcentral.github.io/rc-unified-crm-extension/release-notes/",
+      "getSupportUrl": "https://community.ringcentral.com/topic/new?fid=22",
+      "writeReviewUrl": "https://chromewebstore.google.com/detail/ringcentral-crm-extension/kkhkjhafgdlihndcbnebljipgkandkhh/reviews",
+      "name": "clio",
+      "trackSmsTypingDuration": true,
+      "embedUrls": [
+        "https://*.clio.com/*"
+      ],
+      "serverSideLogging": {
+        "url": "https://crm-logging.labs.ringcentral.com",
+        "useAdminAssignedUserToken": true,
+        "enableUserMapping": true
+      },
+      "contactTypes": [
+        {
+          "display": "Person",
+          "value": "Person"
         },
-        "type": "apiKey",
-        "apiKey": {
-          "page": {
-            "title": "Redtail",
-            "content": [
-              {
-                "uiSchema": {
-                  "ui:variant": "body2",
-                  "ui:field": "typography",
-                  "ui:align": "center"
-                },
-                "const": "description",
-                "description": "Please enter your Redtail CRM credentials below",
-                "type": "string"
-              },
-              {
-                "required": true,
-                "const": "username",
-                "title": "username",
-                "type": "string"
-              },
-              {
-                "type": "string",
-                "title": "password",
-                "required": true,
-                "uiSchema": {
-                  "ui:widget": "password"
-                },
-                "const": "password"
-              }
-            ]
-          }
+        {
+          "display": "Company",
+          "value": "Company"
+        }
+      ],
+      "displayName": "Clio",
+      "auth": {
+        "type": "oauth",
+        "oauth": {
+          "authUrl": "https://app.clio.com/oauth/authorize",
+          "clientId": "JxK4GglGRoZnWoKA4sSLoXa5PHA2E6Mjisv3iIMY",
+          "redirectUri": "https://ringcentral.github.io/ringcentral-embeddable/redirect.html"
         }
       },
-      "name": "redtail",
       "canOpenLogPage": true,
-      "supportActivityCompletion": true,
-      "embedUrls": [
-        "https://*.redtailtechnology.com/*"
-      ],
-      "description": "",
-      "displayName": "Redtail",
-      "getSupportUrl": "https://community.ringcentral.com/topic/new?fid=22",
-      "releaseNotesUrl": "https://ringcentral.github.io/rc-unified-crm-extension/release-notes/",
-      "version": "2.0.0",
+      "contactPageUrl": "https://{hostname}/nc/#/contacts/{contactId}",
+      "logPageUrl": "https://{hostname}/nc/#/contacts/{contactId}/communications",
       "settings": [
         {
+          "id": "clioOptions",
+          "type": "section",
+          "name": "Clio options",
           "items": [
             {
-              "id": "defaultCategory",
-              "name": "Default category",
-              "options": [],
-              "defaultValue": 2,
+              "id": "clioDefaultNonBillableTick",
               "type": "option",
-              "dynamicOptions": true
-            },
-            {
-              "type": "option",
-              "id": "redtailCustomTimezone",
-              "defaultValue": "0",
-              "name": "Timezone",
+              "name": "Default phone call billable status",
+              "helper": "Set whether time entries relating to phone calls are billable or not by default",
+              "defaultValue": "billable",
               "options": [
                 {
-                  "id": "-12",
-                  "name": "(GMT -12:00) Eniwetok, Kwajalein"
+                  "id": "billable",
+                  "name": "Billable"
                 },
                 {
-                  "name": "(GMT -11:00) Midway Island, Samoa",
-                  "id": "-11"
-                },
-                {
-                  "name": "(GMT -10:00) Hawaii",
-                  "id": "-10"
-                },
-                {
-                  "id": "-9.5",
-                  "name": "(GMT -9:30) Taiohae"
-                },
-                {
-                  "name": "(GMT -9:00) Alaska",
-                  "id": "-9"
-                },
-                {
-                  "name": "(GMT -8:00) Pacific Time (US & Canada)",
-                  "id": "-8"
-                },
-                {
-                  "id": "-7",
-                  "name": "(GMT -7:00) Mountain Time (US & Canada)"
-                },
-                {
-                  "id": "-6",
-                  "name": "(GMT -6:00) Central Time (US & Canada), Mexico City"
-                },
-                {
-                  "id": "-5",
-                  "name": "(GMT -5:00) Eastern Time (US & Canada), Bogota, Lima"
-                },
-                {
-                  "name": "(GMT -4:30) Caracas",
-                  "id": "-4.5"
-                },
-                {
-                  "id": "-4",
-                  "name": "(GMT -4:00) Atlantic Time (Canada), Caracas, La Paz"
-                },
-                {
-                  "id": "-3.5",
-                  "name": "(GMT -3:30) Newfoundland"
-                },
-                {
-                  "id": "-3",
-                  "name": "(GMT -3:00) Brazil, Buenos Aires, Georgetown"
-                },
-                {
-                  "name": "(GMT -2:00) Mid-Atlantic",
-                  "id": "-2"
-                },
-                {
-                  "id": "-1",
-                  "name": "(GMT -1:00) Azores, Cape Verde Islands",
-                  "selected": "selected"
-                },
-                {
-                  "id": "0",
-                  "name": "(GMT) Western Europe Time, London, Lisbon, Casablanca"
-                },
-                {
-                  "id": "1",
-                  "name": "(GMT +1:00) Brussels, Copenhagen, Madrid, Paris"
-                },
-                {
-                  "id": "2",
-                  "name": "(GMT +2:00) Kaliningrad, South Africa"
-                },
-                {
-                  "id": "3",
-                  "name": "(GMT +3:00) Baghdad, Riyadh, Moscow, St. Petersburg"
-                },
-                {
-                  "id": "3.5",
-                  "name": "(GMT +3:30) Tehran"
-                },
-                {
-                  "id": "4",
-                  "name": "(GMT +4:00) Abu Dhabi, Muscat, Baku, Tbilisi"
-                },
-                {
-                  "name": "(GMT +4:30) Kabul",
-                  "id": "4.5"
-                },
-                {
-                  "id": "5",
-                  "name": "(GMT +5:00) Ekaterinburg, Islamabad, Karachi, Tashkent"
-                },
-                {
-                  "id": "5.5",
-                  "name": "(GMT +5:30) Bombay, Calcutta, Madras, New Delhi"
-                },
-                {
-                  "id": "5.75",
-                  "name": "(GMT +5:45) Kathmandu, Pokhara"
-                },
-                {
-                  "id": "6",
-                  "name": "(GMT +6:00) Almaty, Dhaka, Colombo"
-                },
-                {
-                  "id": "6.5",
-                  "name": "(GMT +6:30) Yangon, Mandalay"
-                },
-                {
-                  "id": "7",
-                  "name": "(GMT +7:00) Bangkok, Hanoi, Jakarta"
-                },
-                {
-                  "name": "(GMT +8:00) Beijing, Perth, Singapore, Hong Kong",
-                  "id": "8"
-                },
-                {
-                  "name": "(GMT +8:45) Eucla",
-                  "id": "8.75"
-                },
-                {
-                  "id": "9",
-                  "name": "(GMT +9:00) Tokyo, Seoul, Osaka, Sapporo, Yakutsk"
-                },
-                {
-                  "name": "(GMT +9:30) Adelaide, Darwin",
-                  "id": "9.5"
-                },
-                {
-                  "name": "(GMT +10:00) Eastern Australia, Guam, Vladivostok",
-                  "id": "10"
-                },
-                {
-                  "id": "10.5",
-                  "name": "(GMT +10:30) Lord Howe Island"
-                },
-                {
-                  "id": "11",
-                  "name": "(GMT +11:00) Magadan, Solomon Islands, New Caledonia"
-                },
-                {
-                  "id": "11.5",
-                  "name": "(GMT +11:30) Norfolk Island"
-                },
-                {
-                  "name": "(GMT +12:00) Auckland, Wellington, Fiji, Kamchatka",
-                  "id": "12"
-                },
-                {
-                  "id": "12.75",
-                  "name": "(GMT +12:45) Chatham Islands"
-                },
-                {
-                  "name": "(GMT +13:00) Apia, Nukualofa",
-                  "id": "13"
-                },
-                {
-                  "name": "(GMT +14:00) Line Islands, Tokelau",
-                  "id": "14"
+                  "id": "non-billable",
+                  "name": "Non-billable"
                 }
               ]
             },
             {
-              "defaultValue": "autoWhenAllDataAvailable",
-              "helper": "Dictates how and when an activity logged by App Connect is marked as \"Completed.\"",
-              "id": "redtailActivityCompletionMode",
-              "name": "Activity completion",
+              "id": "smsTimeTrackingDefaultBillable",
+              "type": "option",
+              "name": "Default SMS billable status",
+              "helper": "Set whether time entries relating to SMS correspondence are billable or not by default",
+              "defaultValue": "billable",
               "options": [
                 {
-                  "id": "manual",
-                  "name": "Manually, via Redtail"
+                  "id": "billable",
+                  "name": "Billable"
                 },
                 {
-                  "id": "autoWhenAllDataAvailable",
-                  "name": "Automatically, when all data is available"
+                  "id": "non-billable",
+                  "name": "Non-billable"
                 }
-              ],
-              "type": "option"
+              ]
+            },
+            {
+              "id": "smsTimeTrackingEnabled",
+              "type": "boolean",
+              "name": "SMS time tracking",
+              "description": "Track and record time spent communicating over SMS",
+              "defaultValue": false
+            },
+            {
+              "id": "clioTimeEntriesEnabled",
+              "type": "boolean",
+              "name": "Phone Call Time entries",
+              "description": "Create and update Clio time entries when logging calls",
+              "defaultValue": true
+            },
+            {
+              "id": "smsTimeTrackingMinimumDuration",
+              "type": "inputField",
+              "name": "Minimum SMS billable duration",
+              "helper": "Set the minimum time duration (in seconds) for SMS correspondence (e.g., 30 for 30 seconds, 360 for 6 minutes)",
+              "placeholder": "30",
+              "defaultValue": "30"
+            },
+            {
+              "id": "clioSeeClosedMatters",
+              "type": "boolean",
+              "name": "See closed matters",
+              "description": "Show closed matters in the matter selection dropdown",
+              "defaultValue": false
             }
-          ],
-          "name": "Redtail options",
-          "id": "redtailOptions",
-          "type": "section"
+          ]
         }
       ],
-      "environment": {
-        "instructions": [],
-        "type": "fixed",
-        "url": "https://crm.redtailtechnology.com/"
-      },
-      "urlIdentifier": "redtailtechnology.com",
-      "useLicense": false,
-      "documentationUrl": "https://ringcentral.github.io/rc-unified-crm-extension/crm/redtail/",
-      "redirectUri": "https://ringcentral.github.io/ringcentral-embeddable/redirect.html",
-      "writeReviewUrl": "https://chromewebstore.google.com/detail/ringcentral-crm-extension/kkhkjhafgdlihndcbnebljipgkandkhh/reviews",
-      "serverSideLogging": {
-        "url": "https://crm-logging.labs.ringcentral.com",
-        "enableUserMapping": true,
-        "useAdminAssignedUserToken": true
-      },
-      "enableFallbackContactPageUrl": false,
-      "supportReportIssue": true,
-      "contactTypes": [],
-      "serverUrl": "https://unified-crm-extension.labs.ringcentral.com",
-      "enableExtensionNumberLoggingSetting": false,
       "page": {
-        "disableContactCache": false,
+        "callLog": {
+          "additionalFields": [
+            {
+              "const": "matters",
+              "title": "Matter",
+              "type": "selection",
+              "contactDependent": true
+            },
+            {
+              "const": "billableStatus",
+              "title": "Billable status",
+              "type": "selection",
+              "contactDependent": false,
+              "required": false,
+              "description": "Set whether time entries relating to phone calls are billable or not by default",
+              "includeNoneOption": false,
+              "options": [
+                {
+                  "const": "billable",
+                  "title": "Billable"
+                },
+                {
+                  "const": "non-billable",
+                  "title": "Non-billable"
+                }
+              ],
+              "defaultSettingId": "clioOptions",
+              "defaultSettingValues": {
+                "inboundCall": {
+                  "settingId": "clioDefaultNonBillableTick"
+                },
+                "outboundCall": {
+                  "settingId": "clioDefaultNonBillableTick"
+                }
+              }
+            }
+          ]
+        },
+        "messageLog": {
+          "additionalFields": [
+            {
+              "const": "matters",
+              "title": "Matter",
+              "type": "selection",
+              "contactDependent": true
+            }
+          ]
+        },
         "feedback": {
+          "url": "https://docs.google.com/forms/d/e/1FAIpQLSd3vF5MVJ5RAo1Uldy0EwsibGR8ZVucPW4E3JUnyAkHz2_Zpw/viewform?usp=pp_url&entry.912199227={score}&entry.2052354973={crmName}&entry.844920872={feedback}&entry.1467064016={userName}&entry.1822789675={userEmail}&entry.800026675={version}",
           "elements": [
             {
+              "const": "pageDescription",
               "title": "RingCentral App Connect is currently in beta. We welcome any problem reports, feedback, ideas and feature requests you may have.",
               "type": "string",
-              "const": "pageDescription",
               "bold": false
             },
             {
               "const": "scoreDescription",
+              "title": "How likely are you to recommend the App Connect to a friend or colleague?",
               "type": "string",
-              "bold": true,
-              "title": "How likely are you to recommend the App Connect to a friend or colleague?"
+              "bold": true
             },
             {
+              "const": "score",
               "title": "Score from 1 to 10",
               "type": "selection",
-              "required": true,
               "selections": [
                 {
                   "const": "1",
@@ -1147,237 +609,6 @@
                   "title": "3"
                 },
                 {
-                  "title": "4",
-                  "const": "4"
-                },
-                {
-                  "const": "5",
-                  "title": "5"
-                },
-                {
-                  "title": "6",
-                  "const": "6"
-                },
-                {
-                  "title": "7",
-                  "const": "7"
-                },
-                {
-                  "title": "8",
-                  "const": "8"
-                },
-                {
-                  "title": "9",
-                  "const": "9"
-                },
-                {
-                  "const": "10",
-                  "title": "10"
-                }
-              ],
-              "const": "score"
-            },
-            {
-              "const": "feedback",
-              "placeholder": "Please share your feedback...",
-              "type": "inputField",
-              "title": "Feedback",
-              "required": true
-            }
-          ],
-          "url": "https://docs.google.com/forms/d/e/1FAIpQLSd3vF5MVJ5RAo1Uldy0EwsibGR8ZVucPW4E3JUnyAkHz2_Zpw/viewform?usp=pp_url&entry.912199227={score}&entry.2052354973={crmName}&entry.844920872={feedback}&entry.1467064016={userName}&entry.1822789675={userEmail}&entry.800026675={version}"
-        },
-        "useContactSearch": true,
-        "callLog": {
-          "logPageUrl": "https://{hostname}/activities/{logId}",
-          "canOpenLogPage": true,
-          "additionalFields": [
-            {
-              "contactDependent": false,
-              "type": "selection",
-              "title": "Category",
-              "defaultSettingValues": {
-                "inboundCall": {
-                  "settingId": "defaultCategory"
-                },
-                "outboundCall": {
-                  "settingId": "defaultCategory"
-                }
-              },
-              "const": "category",
-              "defaultSettingId": "redtailOptions"
-            }
-          ]
-        },
-        "messageLog": {
-          "additionalFields": [
-            {
-              "defaultSettingId": "redtailOptions",
-              "defaultSettingValues": {
-                "voicemail": {
-                  "settingId": "defaultCategory"
-                },
-                "message": {
-                  "settingId": "defaultCategory"
-                },
-                "fax": {
-                  "settingId": "defaultCategory"
-                }
-              },
-              "type": "selection",
-              "const": "category",
-              "contactDependent": false,
-              "title": "Category"
-            }
-          ]
-        }
-      },
-      "logPageUrl": "https://{hostname}/activities/{logId}",
-      "disableDisposition": false,
-      "logFormat": "text/html",
-      "logoUrl": "https://raw.githubusercontent.com/ringcentral/rc-unified-crm-extension/main/docs/img/CRMLogos/Redtail_Logo.png",
-      "contactPageUrl": "https://{hostname}/contacts/{contactId}",
-      "embeddedOnCrmPage": {
-        "welcomePage": {
-          "docLink": "https://ringcentral.github.io/rc-unified-crm-extension/redtail/",
-          "videoLink": "https://youtu.be/1pbpbEvp5uQ"
-        }
-      },
-      "fallbackContactPageUrl": "",
-      "developerInfo": {
-        "name": "RingCentral Labs",
-        "websiteUrl": "https://appconnect.labs.ringcentral.com/"
-      }
-    },
-    "bullhorn": {
-      "documentationUrl": "https://ringcentral.github.io/rc-unified-crm-extension/crm/bullhorn/",
-      "environment": {
-        "url": "https://app.bullhornstaffing.com",
-        "instructions": [
-          "To get started, please log in to your [Bullhorn](https://universal.bullhornstaffing.com/universal-login/login) account (if you already have Bullhorn page opened, please refresh it), then click Next above",
-          "Once you click Next, we’ll prompt you login to Bullhorn via App Connect to complete the process"
-        ],
-        "type": "fixed"
-      },
-      "useLicense": false,
-      "logPageUrl": "",
-      "writeReviewUrl": "https://chromewebstore.google.com/detail/ringcentral-crm-extension/kkhkjhafgdlihndcbnebljipgkandkhh/reviews",
-      "supportReportIssue": true,
-      "releaseNotesUrl": "https://ringcentral.github.io/rc-unified-crm-extension/release-notes/",
-      "settings": [
-        {
-          "items": [
-            {
-              "id": "noteActionMatchWarning",
-              "name": "Info: note action matching warning",
-              "type": "warning",
-              "value": "Note action value match ignores cases and spaces. Max 30 letters allowed for each note action."
-            },
-            {
-              "placeholder": "Enter action value",
-              "name": "Default action for inbound calls",
-              "type": "inputField",
-              "defaultValue": "",
-              "id": "bullhornInboundCallNoteAction"
-            },
-            {
-              "id": "bullhornOutboundCallNoteAction",
-              "name": "Default action for outbound calls",
-              "defaultValue": "",
-              "type": "inputField",
-              "placeholder": "Enter action value"
-            },
-            {
-              "type": "inputField",
-              "name": "Default action for SMS",
-              "defaultValue": "",
-              "id": "bullhornMessageNoteAction",
-              "placeholder": "Enter action value"
-            },
-            {
-              "placeholder": "Enter action value",
-              "type": "inputField",
-              "id": "bullhornVoicemailNoteAction",
-              "defaultValue": "",
-              "name": "Default action for voicemails"
-            },
-            {
-              "defaultValue": "",
-              "id": "bullhornFaxNoteAction",
-              "name": "Default action for faxes",
-              "placeholder": "Enter action value",
-              "type": "inputField"
-            },
-            {
-              "defaultValue": false,
-              "name": "Allow custom note action",
-              "type": "boolean",
-              "id": "allowBullhornCustomNoteAction"
-            },
-            {
-              "type": "boolean",
-              "id": "bullhornInboundCallCopyToContactComments",
-              "name": "Copy to contact comments for inbound calls",
-              "defaultValue": false
-            },
-            {
-              "type": "boolean",
-              "id": "bullhornOutboundCallCopyToContactComments",
-              "name": "Copy to contact comments for outbound calls",
-              "defaultValue": false
-            }
-          ],
-          "type": "section",
-          "id": "bullhornDefaultNoteAction",
-          "name": "Bullhorn options"
-        }
-      ],
-      "contactPageUrl": "",
-      "page": {
-        "newContact": {
-          "additionalFields": [
-            {
-              "const": "status",
-              "type": "selection",
-              "title": "Status",
-              "required": true,
-              "contactTypeDependent": true
-            }
-          ]
-        },
-        "feedback": {
-          "url": "https://docs.google.com/forms/d/e/1FAIpQLSd3vF5MVJ5RAo1Uldy0EwsibGR8ZVucPW4E3JUnyAkHz2_Zpw/viewform?usp=pp_url&entry.912199227={score}&entry.2052354973={crmName}&entry.844920872={feedback}&entry.1467064016={userName}&entry.1822789675={userEmail}&entry.800026675={version}",
-          "elements": [
-            {
-              "bold": false,
-              "type": "string",
-              "const": "pageDescription",
-              "title": "RingCentral App Connect is currently in beta. We welcome any problem reports, feedback, ideas and feature requests you may have."
-            },
-            {
-              "type": "string",
-              "bold": true,
-              "title": "How likely are you to recommend the App Connect to a friend or colleague?",
-              "const": "scoreDescription"
-            },
-            {
-              "type": "selection",
-              "const": "score",
-              "required": true,
-              "selections": [
-                {
-                  "title": "1",
-                  "const": "1"
-                },
-                {
-                  "const": "2",
-                  "title": "2"
-                },
-                {
-                  "title": "3",
-                  "const": "3"
-                },
-                {
                   "const": "4",
                   "title": "4"
                 },
@@ -1386,12 +617,12 @@
                   "title": "5"
                 },
                 {
-                  "title": "6",
-                  "const": "6"
+                  "const": "6",
+                  "title": "6"
                 },
                 {
-                  "title": "7",
-                  "const": "7"
+                  "const": "7",
+                  "title": "7"
                 },
                 {
                   "const": "8",
@@ -1402,295 +633,358 @@
                   "title": "9"
                 },
                 {
-                  "title": "10",
-                  "const": "10"
+                  "const": "10",
+                  "title": "10"
                 }
               ],
-              "title": "Score from 1 to 10"
+              "required": true
             },
             {
-              "required": true,
-              "placeholder": "Please share your feedback...",
-              "type": "inputField",
               "const": "feedback",
-              "title": "Feedback"
+              "title": "Feedback",
+              "type": "inputField",
+              "placeholder": "Please share your feedback...",
+              "required": true
+            }
+          ]
+        },
+        "useContactSearch": true
+      },
+      "override": [
+        {
+          "triggerType": "hostname",
+          "triggerValue": "au.app.clio.com",
+          "overrideObjects": [
+            {
+              "path": "auth.oauth.authUrl",
+              "value": "https://au.app.clio.com/oauth/authorize"
+            },
+            {
+              "path": "auth.oauth.clientId",
+              "value": "74rCbGWW1bUIMd2Zgz07baA29dAtZoH1Wsu7xgkb"
+            }
+          ]
+        },
+        {
+          "triggerType": "hostname",
+          "triggerValue": "eu.app.clio.com",
+          "overrideObjects": [
+            {
+              "path": "auth.oauth.authUrl",
+              "value": "https://eu.app.clio.com/oauth/authorize"
+            },
+            {
+              "path": "auth.oauth.clientId",
+              "value": "p0c2TY3v8kw8XVxvc326AGug9uWywbm9nT8iEN2S"
+            }
+          ]
+        },
+        {
+          "triggerType": "hostname",
+          "triggerValue": "ca.app.clio.com",
+          "overrideObjects": [
+            {
+              "path": "auth.oauth.authUrl",
+              "value": "https://ca.app.clio.com/oauth/authorize"
+            },
+            {
+              "path": "auth.oauth.clientId",
+              "value": "jcy0BQTrQKOespMA7hoxfCxRY7keRQRVndOxrEyC"
+            }
+          ]
+        }
+      ]
+    },
+    "redtail": {
+      "environment": {
+        "type": "fixed",
+        "url": "https://crm.redtailtechnology.com/"
+      },
+      "developer": {
+        "name": "RingCentral Labs",
+        "url": "https://labs.ringcentral.com"
+      },
+      "urlIdentifier": "*.redtailtechnology.com",
+      "logoUrl": "https://raw.githubusercontent.com/ringcentral/rc-unified-crm-extension/main/docs/img/CRMLogos/Redtail_Logo.png",
+      "documentationUrl": "https://ringcentral.github.io/rc-unified-crm-extension/crm/redtail/",
+      "releaseNotesUrl": "https://ringcentral.github.io/rc-unified-crm-extension/release-notes/",
+      "getSupportUrl": "https://community.ringcentral.com/topic/new?fid=22",
+      "writeReviewUrl": "https://chromewebstore.google.com/detail/ringcentral-crm-extension/kkhkjhafgdlihndcbnebljipgkandkhh/reviews",
+      "name": "redtail",
+      "displayName": "Redtail",
+      "embedUrls": [
+        "https://*.redtailtechnology.com/*"
+      ],
+      "serverSideLogging": {
+        "url": "https://crm-logging.labs.ringcentral.com",
+        "useAdminAssignedUserToken": true,
+        "enableUserMapping": true
+      },
+      "auth": {
+        "type": "apiKey",
+        "apiKey": {
+          "page": {
+            "title": "Redtail",
+            "content": [
+              {
+                "const": "description",
+                "description": "Please enter your Redtail CRM credentials below",
+                "type": "string",
+                "uiSchema": {
+                  "ui:field": "typography",
+                  "ui:variant": "body2",
+                  "ui:align": "center"
+                }
+              },
+              {
+                "const": "username",
+                "title": "username",
+                "type": "string",
+                "required": true
+              },
+              {
+                "const": "password",
+                "title": "password",
+                "type": "string",
+                "required": true,
+                "uiSchema": {
+                  "ui:widget": "password"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": [
+        {
+          "id": "redtailOptions",
+          "type": "section",
+          "name": "Redtail options",
+          "items": [
+            {
+              "id": "defaultCategory",
+              "type": "option",
+              "name": "Default category",
+              "defaultValue": 2,
+              "dynamicOptions": true,
+              "options": []
+            },
+            {
+              "id": "redtailCustomTimezone",
+              "type": "option",
+              "name": "Timezone",
+              "defaultValue": "0",
+              "options": [
+                {
+                  "name": "(GMT -12:00) Eniwetok, Kwajalein",
+                  "id": "-12"
+                },
+                {
+                  "name": "(GMT -11:00) Midway Island, Samoa",
+                  "id": "-11"
+                },
+                {
+                  "name": "(GMT -10:00) Hawaii",
+                  "id": "-10"
+                },
+                {
+                  "name": "(GMT -9:30) Taiohae",
+                  "id": "-9.5"
+                },
+                {
+                  "name": "(GMT -9:00) Alaska",
+                  "id": "-9"
+                },
+                {
+                  "name": "(GMT -8:00) Pacific Time (US & Canada)",
+                  "id": "-8"
+                },
+                {
+                  "name": "(GMT -7:00) Mountain Time (US & Canada)",
+                  "id": "-7"
+                },
+                {
+                  "name": "(GMT -6:00) Central Time (US & Canada), Mexico City",
+                  "id": "-6"
+                },
+                {
+                  "name": "(GMT -5:00) Eastern Time (US & Canada), Bogota, Lima",
+                  "id": "-5"
+                },
+                {
+                  "name": "(GMT -4:30) Caracas",
+                  "id": "-4.5"
+                },
+                {
+                  "name": "(GMT -4:00) Atlantic Time (Canada), Caracas, La Paz",
+                  "id": "-4"
+                },
+                {
+                  "name": "(GMT -3:30) Newfoundland",
+                  "id": "-3.5"
+                },
+                {
+                  "name": "(GMT -3:00) Brazil, Buenos Aires, Georgetown",
+                  "id": "-3"
+                },
+                {
+                  "name": "(GMT -2:00) Mid-Atlantic",
+                  "id": "-2"
+                },
+                {
+                  "name": "(GMT -1:00) Azores, Cape Verde Islands",
+                  "id": "-1",
+                  "selected": "selected"
+                },
+                {
+                  "name": "(GMT) Western Europe Time, London, Lisbon, Casablanca",
+                  "id": "0"
+                },
+                {
+                  "name": "(GMT +1:00) Brussels, Copenhagen, Madrid, Paris",
+                  "id": "1"
+                },
+                {
+                  "name": "(GMT +2:00) Kaliningrad, South Africa",
+                  "id": "2"
+                },
+                {
+                  "name": "(GMT +3:00) Baghdad, Riyadh, Moscow, St. Petersburg",
+                  "id": "3"
+                },
+                {
+                  "name": "(GMT +3:30) Tehran",
+                  "id": "3.5"
+                },
+                {
+                  "name": "(GMT +4:00) Abu Dhabi, Muscat, Baku, Tbilisi",
+                  "id": "4"
+                },
+                {
+                  "name": "(GMT +4:30) Kabul",
+                  "id": "4.5"
+                },
+                {
+                  "name": "(GMT +5:00) Ekaterinburg, Islamabad, Karachi, Tashkent",
+                  "id": "5"
+                },
+                {
+                  "name": "(GMT +5:30) Bombay, Calcutta, Madras, New Delhi",
+                  "id": "5.5"
+                },
+                {
+                  "name": "(GMT +5:45) Kathmandu, Pokhara",
+                  "id": "5.75"
+                },
+                {
+                  "name": "(GMT +6:00) Almaty, Dhaka, Colombo",
+                  "id": "6"
+                },
+                {
+                  "name": "(GMT +6:30) Yangon, Mandalay",
+                  "id": "6.5"
+                },
+                {
+                  "name": "(GMT +7:00) Bangkok, Hanoi, Jakarta",
+                  "id": "7"
+                },
+                {
+                  "name": "(GMT +8:00) Beijing, Perth, Singapore, Hong Kong",
+                  "id": "8"
+                },
+                {
+                  "name": "(GMT +8:45) Eucla",
+                  "id": "8.75"
+                },
+                {
+                  "name": "(GMT +9:00) Tokyo, Seoul, Osaka, Sapporo, Yakutsk",
+                  "id": "9"
+                },
+                {
+                  "name": "(GMT +9:30) Adelaide, Darwin",
+                  "id": "9.5"
+                },
+                {
+                  "name": "(GMT +10:00) Eastern Australia, Guam, Vladivostok",
+                  "id": "10"
+                },
+                {
+                  "name": "(GMT +10:30) Lord Howe Island",
+                  "id": "10.5"
+                },
+                {
+                  "name": "(GMT +11:00) Magadan, Solomon Islands, New Caledonia",
+                  "id": "11"
+                },
+                {
+                  "name": "(GMT +11:30) Norfolk Island",
+                  "id": "11.5"
+                },
+                {
+                  "name": "(GMT +12:00) Auckland, Wellington, Fiji, Kamchatka",
+                  "id": "12"
+                },
+                {
+                  "name": "(GMT +12:45) Chatham Islands",
+                  "id": "12.75"
+                },
+                {
+                  "name": "(GMT +13:00) Apia, Nukualofa",
+                  "id": "13"
+                },
+                {
+                  "name": "(GMT +14:00) Line Islands, Tokelau",
+                  "id": "14"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "page": {
+        "callLog": {
+          "additionalFields": [
+            {
+              "const": "category",
+              "title": "Category",
+              "type": "selection",
+              "contactDependent": false,
+              "defaultSettingId": "redtailOptions",
+              "defaultSettingValues": {
+                "inboundCall": {
+                  "settingId": "defaultCategory"
+                },
+                "outboundCall": {
+                  "settingId": "defaultCategory"
+                }
+              }
             }
           ]
         },
         "messageLog": {
           "additionalFields": [
             {
+              "const": "category",
+              "title": "Category",
               "type": "selection",
-              "defaultSettingId": "bullhornDefaultNoteAction",
-              "const": "noteActions",
-              "allowCustomValue": true,
+              "contactDependent": false,
+              "defaultSettingId": "redtailOptions",
               "defaultSettingValues": {
-                "fax": {
-                  "settingId": "bullhornFaxNoteAction"
+                "message": {
+                  "settingId": "defaultCategory"
                 },
                 "voicemail": {
-                  "settingId": "bullhornVoicemailNoteAction"
+                  "settingId": "defaultCategory"
                 },
-                "message": {
-                  "settingId": "bullhornMessageNoteAction"
+                "fax": {
+                  "settingId": "defaultCategory"
                 }
-              },
-              "contactDependent": false,
-              "title": "Note action"
+              }
             }
           ]
         },
-        "disableContactCache": false,
-        "callLog": {
-          "canOpenLogPage": false,
-          "logPageUrl": "",
-          "additionalFields": [
-            {
-              "const": "noteActions",
-              "allowCustomValue": true,
-              "defaultSettingId": "bullhornDefaultNoteAction",
-              "type": "selection",
-              "defaultSettingValues": {
-                "inboundCall": {
-                  "settingId": "bullhornInboundCallNoteAction"
-                },
-                "outboundCall": {
-                  "settingId": "bullhornOutboundCallNoteAction"
-                }
-              },
-              "title": "Note action",
-              "contactDependent": false
-            },
-            {
-              "defaultSettingValues": {
-                "inboundCall": {
-                  "settingId": "bullhornInboundCallCopyToContactComments"
-                },
-                "outboundCall": {
-                  "settingId": "bullhornOutboundCallCopyToContactComments"
-                }
-              },
-              "const": "copyToContactComments",
-              "title": "Copy to contact comments",
-              "defaultValue": false,
-              "defaultSettingId": "bullhornDefaultNoteAction",
-              "type": "checkbox",
-              "allowCustomValue": true
-            }
-          ]
-        },
-        "useContactSearch": true,
-        "appointment": {
-          "status": {
-            "isVisible": true,
-            "value": [
-              "Scheduled"
-            ]
-          },
-          "showConfirm": false,
-          "emailMandatoryInAttendee": false,
-          "titleField": {
-            "isVisible": true,
-            "value": "Title"
-          },
-          "supported": true,
-          "filterStatus": {
-            "value": [
-              "All",
-              "Scheduled"
-            ]
-          },
-          "title": "Appointment",
-          "appointmentPageUrl": "https://{atsUrl}/BullhornStaffing/OpenWindow.cfm?Entity=Appointment&id={thirdPartyAppointmentId}",
-          "canOpenAppointmentPage": true
-        }
-      },
-      "redirectUri": "https://ringcentral.github.io/ringcentral-embeddable/redirect.html",
-      "embedUrls": [
-        "https://*.bullhornstaffing.com*"
-      ],
-      "displayName": "Bullhorn",
-      "fallbackContactPageUrl": "",
-      "developerInfo": {
-        "name": "RingCentral Labs",
-        "websiteUrl": "https://appconnect.labs.ringcentral.com/"
-      },
-      "enableFallbackContactPageUrl": false,
-      "embeddedOnCrmPage": {
-        "welcomePage": {
-          "docLink": "https://ringcentral.github.io/rc-unified-crm-extension/bullhorn/",
-          "videoLink": "https://youtu.be/afbdQD0y4Yo"
-        }
-      },
-      "canOpenLogPage": false,
-      "contactTypes": [
-        {
-          "display": "Candidate",
-          "value": "Candidate"
-        },
-        {
-          "value": "Contact",
-          "display": "Contact"
-        },
-        {
-          "value": "Lead",
-          "display": "Lead"
-        }
-      ],
-      "serverSideLogging": {
-        "useAdminAssignedUserToken": true,
-        "additionalFields": [
-          {
-            "const": "apiUsername",
-            "type": "string",
-            "title": "Bullhorn API Username"
-          },
-          {
-            "uiSchema": {
-              "ui:widget": "password"
-            },
-            "title": "Bullhorn API Password",
-            "const": "apiPassword",
-            "type": "string"
-          },
-          {
-            "title": "Help",
-            "type": "string",
-            "uiSchema": {
-              "ui:severity": "warning",
-              "ui:field": "admonition"
-            },
-            "const": "apiPasswordHelpText",
-            "description": "To enable server-side logging, enter the **Bullhorn API username and password** for the account used to log calls. [Learn more](https://ringcentral.github.io/rc-unified-crm-extension/crm/bullhorn/#bullhorn-and-server-side-call-logging)."
-          }
-        ],
-        "rcClientId": "Y4m1YREFKbXdDoet5djv46",
-        "enableUserMapping": true,
-        "url": "https://crm-logging.labs.ringcentral.com"
-      },
-      "urlIdentifier": "app.bullhornstaffing.com123",
-      "getSupportUrl": "https://community.ringcentral.com/topic/new?fid=22",
-      "logFormat": "text/html",
-      "logoUrl": "https://raw.githubusercontent.com/ringcentral/rc-unified-crm-extension/main/docs/img/CRMLogos/Bullhorn_Logo.png",
-      "enableExtensionNumberLoggingSetting": false,
-      "version": "2.0.0",
-      "serverUrl": "https://unified-crm-extension.labs.ringcentral.com",
-      "auth": {
-        "oauth": {
-          "redirectUri": "https://ringcentral.github.io/ringcentral-embeddable/redirect.html",
-          "authUrl": "https://auth.bullhornstaffing.com/oauth/authorize",
-          "clientId": "5a1ff851-6b1c-454d-8501-826502e6fc76"
-        },
-        "type": "oauth",
-        "apiKey": {
-          "page": {
-            "content": [
-              {
-                "type": "string",
-                "const": "apiKey",
-                "required": true,
-                "title": "API key"
-              }
-            ],
-            "title": "API key authentication"
-          }
-        }
-      },
-      "name": "bullhorn",
-      "description": ""
-    },
-    "netsuite": {
-      "canOpenLogPage": true,
-      "developer": {
-        "name": "RingCentral Labs",
-        "url": "https://labs.ringcentral.com"
-      },
-      "logoUrl": "https://raw.githubusercontent.com/ringcentral/rc-unified-crm-extension/main/docs/img/CRMLogos/Netsuite_Logo.png",
-      "displayName": "NetSuite",
-      "enableExtensionNumberLoggingSetting": false,
-      "writeReviewUrl": "https://chromewebstore.google.com/detail/ringcentral-crm-extension/kkhkjhafgdlihndcbnebljipgkandkhh/reviews",
-      "name": "netsuite",
-      "enableFallbackContactPageUrl": false,
-      "embedUrls": [
-        "https://*.app.netsuite.com/*"
-      ],
-      "supportReportIssue": true,
-      "fallbackContactPageUrl": "",
-      "embeddedOnCrmPage": {},
-      "documentationUrl": "https://ringcentral.github.io/rc-unified-crm-extension/crm/netsuite/",
-      "version": "2.0.0",
-      "platform": "netsuite",
-      "serverSideLogging": {
-        "url": "https://crm-logging.labs.ringcentral.com",
-        "enableUserMapping": true,
-        "useAdminAssignedUserToken": true
-      },
-      "environment": {
-        "instructions": [
-          "Login to your NetSuite account",
-          "Copy the whole url and paste it here"
-        ],
-        "type": "dynamic",
-        "urlIdentifier": "*.app.netsuite.com/app*"
-      },
-      "developerInfo": {
-        "name": "RingCentral Labs",
-        "websiteUrl": "https://appconnect.labs.ringcentral.com/"
-      },
-      "getSupportUrl": "https://community.ringcentral.com/topic/new?fid=22",
-      "auth": {
-        "type": "oauth",
-        "oauth": {
-          "redirectUri": "https://ringcentral.github.io/ringcentral-embeddable/redirect.html",
-          "scope": "scope=restlets+rest_webservices",
-          "customState": "fillerString,platform=netsuite",
-          "authUrl": "https://system.netsuite.com/app/login/oauth2/authorize.nl",
-          "clientId": "0bc4b1f329aefe9320d80ae080216faccd19c9cf11c19256d7440b25df6b1b5a"
-        },
-        "apiKey": {
-          "page": {
-            "content": [
-              {
-                "type": "string",
-                "const": "apiKey",
-                "required": true,
-                "title": "API key"
-              }
-            ],
-            "title": "API key authentication"
-          }
-        }
-      },
-      "useLicense": false,
-      "description": "",
-      "serverUrl": "https://unified-crm-extension.labs.ringcentral.com",
-      "logPageUrl": "https://{hostname}/app/crm/calendar/call.nl?id={logId}",
-      "releaseNotesUrl": "https://ringcentral.github.io/rc-unified-crm-extension/release-notes/",
-      "contactTypes": [
-        {
-          "display": "Customer",
-          "value": "custjob"
-        },
-        {
-          "value": "contact",
-          "display": "Contact"
-        },
-        {
-          "value": "vendor",
-          "display": "Vendor"
-        },
-        {
-          "display": "Lead",
-          "value": "lead"
-        },
-        {
-          "value": "prospect",
-          "display": "Prospect"
-        }
-      ],
-      "page": {
-        "disableContactCache": false,
         "feedback": {
+          "url": "https://docs.google.com/forms/d/e/1FAIpQLSd3vF5MVJ5RAo1Uldy0EwsibGR8ZVucPW4E3JUnyAkHz2_Zpw/viewform?usp=pp_url&entry.912199227={score}&entry.2052354973={crmName}&entry.844920872={feedback}&entry.1467064016={userName}&entry.1822789675={userEmail}&entry.800026675={version}",
           "elements": [
             {
               "const": "pageDescription",
@@ -1699,14 +993,14 @@
               "bold": false
             },
             {
-              "type": "string",
               "const": "scoreDescription",
               "title": "How likely are you to recommend the App Connect to a friend or colleague?",
+              "type": "string",
               "bold": true
             },
             {
               "const": "score",
-              "required": true,
+              "title": "Score from 1 to 10",
               "type": "selection",
               "selections": [
                 {
@@ -1730,16 +1024,16 @@
                   "title": "5"
                 },
                 {
-                  "title": "6",
-                  "const": "6"
+                  "const": "6",
+                  "title": "6"
                 },
                 {
-                  "title": "7",
-                  "const": "7"
+                  "const": "7",
+                  "title": "7"
                 },
                 {
-                  "title": "8",
-                  "const": "8"
+                  "const": "8",
+                  "title": "8"
                 },
                 {
                   "const": "9",
@@ -1750,74 +1044,372 @@
                   "title": "10"
                 }
               ],
-              "title": "Score from 1 to 10"
+              "required": true
             },
             {
-              "placeholder": "Please share your feedback...",
               "const": "feedback",
-              "type": "inputField",
               "title": "Feedback",
+              "type": "inputField",
+              "placeholder": "Please share your feedback...",
               "required": true
             }
-          ],
-          "url": "https://docs.google.com/forms/d/e/1FAIpQLSd3vF5MVJ5RAo1Uldy0EwsibGR8ZVucPW4E3JUnyAkHz2_Zpw/viewform?usp=pp_url&entry.912199227={score}&entry.2052354973={crmName}&entry.844920872={feedback}&entry.1467064016={userName}&entry.1822789675={userEmail}&entry.800026675={version}"
+          ]
         },
-        "useContactSearch": true,
-        "callLog": {
-          "canOpenLogPage": true,
-          "additionalFields": [
+        "useContactSearch": true
+      },
+      "canOpenLogPage": true,
+      "disableDisposition": false,
+      "contactPageUrl": "https://{hostname}/contacts/{contactId}",
+      "logPageUrl": "https://{hostname}/activities/{logId}"
+    },
+    "bullhorn": {
+      "environment": {
+        "type": "fixed",
+        "url": "https://app.bullhornstaffing.com"
+      },
+      "developer": {
+        "name": "RingCentral Labs",
+        "url": "https://labs.ringcentral.com"
+      },
+      "logoUrl": "https://raw.githubusercontent.com/ringcentral/rc-unified-crm-extension/main/docs/img/CRMLogos/Bullhorn_Logo.png",
+      "documentationUrl": "https://ringcentral.github.io/rc-unified-crm-extension/crm/bullhorn/",
+      "releaseNotesUrl": "https://ringcentral.github.io/rc-unified-crm-extension/release-notes/",
+      "getSupportUrl": "https://community.ringcentral.com/topic/new?fid=22",
+      "writeReviewUrl": "https://chromewebstore.google.com/detail/ringcentral-crm-extension/kkhkjhafgdlihndcbnebljipgkandkhh/reviews",
+      "urlIdentifier": "app.bullhornstaffing.com",
+      "name": "bullhorn",
+      "embedUrls": [
+        "https://*.bullhornstaffing.com/*"
+      ],
+      "serverSideLogging": {
+        "url": "https://crm-logging.labs.ringcentral.com",
+        "useAdminAssignedUserToken": true,
+        "enableUserMapping": true,
+        "additionalFields": [
+          {
+            "const": "apiUsername",
+            "title": "Bullhorn API Username",
+            "type": "string"
+          },
+          {
+            "const": "apiPassword",
+            "title": "Bullhorn API Password",
+            "type": "string",
+            "uiSchema": {
+              "ui:widget": "password"
+            }
+          },
+          {
+            "const": "apiPasswordHelpText",
+            "title": "Help",
+            "description": "To enable server-side logging, enter the **Bullhorn API username and password** for the account used to log calls. Warning: API user will override current admin role in Bullhorn actions. [Learn more](https://ringcentral.github.io/rc-unified-crm-extension/crm/bullhorn/#bullhorn-and-server-side-call-logging).",
+            "type": "string",
+            "uiSchema": {
+              "ui:field": "admonition",
+              "ui:severity": "warning"
+            }
+          }
+        ]
+      },
+      "displayName": "Bullhorn",
+      "auth": {
+        "type": "oauth",
+        "oauth": {
+          "authUrl": "https://auth.bullhornstaffing.com/oauth/authorize",
+          "clientId": "5a1ff851-6b1c-454d-8501-826502e6fc76",
+          "redirectUri": "https://ringcentral.github.io/ringcentral-embeddable/redirect.html"
+        }
+      },
+      "canOpenLogPage": false,
+      "contactTypes": [
+        {
+          "display": "Candidate",
+          "value": "Candidate"
+        },
+        {
+          "display": "Contact",
+          "value": "Contact"
+        },
+        {
+          "display": "Lead",
+          "value": "Lead"
+        }
+      ],
+      "settings": [
+        {
+          "id": "bullhornDefaultNoteAction",
+          "type": "section",
+          "name": "Bullhorn options",
+          "items": [
             {
-              "contactDependent": true,
-              "title": "SalesOrder",
-              "const": "salesorder",
-              "type": "selection"
+              "id": "noteActionMatchWarning",
+              "name": "Info: note action matching warning",
+              "type": "warning",
+              "value": "Note action value match ignores cases and spaces"
             },
             {
-              "type": "selection",
-              "title": "Opportunity",
-              "const": "opportunity",
-              "contactDependent": true
+              "id": "bullhornInboundCallNoteAction",
+              "type": "inputField",
+              "name": "Default action for inbound calls",
+              "placeholder": "Enter action value",
+              "defaultValue": ""
+            },
+            {
+              "id": "bullhornOutboundCallNoteAction",
+              "type": "inputField",
+              "name": "Default action for outbound calls",
+              "placeholder": "Enter action value",
+              "defaultValue": ""
+            },
+            {
+              "id": "bullhornMessageNoteAction",
+              "type": "inputField",
+              "name": "Default action for SMS",
+              "placeholder": "Enter action value",
+              "defaultValue": ""
+            },
+            {
+              "id": "bullhornVoicemailNoteAction",
+              "type": "inputField",
+              "name": "Default action for voicemails",
+              "placeholder": "Enter action value",
+              "defaultValue": ""
+            },
+            {
+              "id": "bullhornFaxNoteAction",
+              "type": "inputField",
+              "name": "Default action for faxes",
+              "placeholder": "Enter action value",
+              "defaultValue": ""
+            },
+            {
+              "id": "allowBullhornCustomNoteAction",
+              "type": "boolean",
+              "name": "Allow custom note action",
+              "defaultValue": false
+            },
+            {
+              "id": "bullhornInboundCallCopyToContactComments",
+              "type": "boolean",
+              "name": "Copy to contact comments for inbound calls",
+              "defaultValue": false
+            },
+            {
+              "id": "bullhornOutboundCallCopyToContactComments",
+              "type": "boolean",
+              "name": "Copy to contact comments for outbound calls",
+              "defaultValue": false
             }
-          ],
-          "logPageUrl": "https://{hostname}/app/crm/calendar/call.nl?id={logId}"
+          ]
+        }
+      ],
+      "page": {
+        "newContact": {
+          "additionalFields": [
+            {
+              "const": "status",
+              "title": "Status",
+              "type": "selection",
+              "required": true,
+              "contactTypeDependent": true
+            }
+          ]
+        },
+        "callLog": {
+          "additionalFields": [
+            {
+              "const": "noteActions",
+              "title": "Note action",
+              "type": "selection",
+              "contactDependent": false,
+              "allowCustomValue": true,
+              "defaultSettingId": "bullhornDefaultNoteAction",
+              "defaultSettingValues": {
+                "inboundCall": {
+                  "settingId": "bullhornInboundCallNoteAction"
+                },
+                "outboundCall": {
+                  "settingId": "bullhornOutboundCallNoteAction"
+                }
+              }
+            },
+            {
+              "const": "copyToContactComments",
+              "title": "Copy to contact comments",
+              "type": "checkbox",
+              "defaultValue": false,
+              "allowCustomValue": true,
+              "defaultSettingId": "bullhornDefaultNoteAction",
+              "defaultSettingValues": {
+                "inboundCall": {
+                  "settingId": "bullhornInboundCallCopyToContactComments"
+                },
+                "outboundCall": {
+                  "settingId": "bullhornOutboundCallCopyToContactComments"
+                }
+              }
+            }
+          ]
         },
         "messageLog": {
           "additionalFields": [
             {
-              "const": "salesorder",
-              "contactDependent": true,
-              "title": "SalesOrder",
-              "type": "selection"
-            },
-            {
-              "const": "opportunity",
-              "title": "Opportunity",
+              "const": "noteActions",
+              "title": "Note action",
               "type": "selection",
-              "contactDependent": true
+              "contactDependent": false,
+              "allowCustomValue": true,
+              "defaultSettingId": "bullhornDefaultNoteAction",
+              "defaultSettingValues": {
+                "message": {
+                  "settingId": "bullhornMessageNoteAction"
+                },
+                "voicemail": {
+                  "settingId": "bullhornVoicemailNoteAction"
+                },
+                "fax": {
+                  "settingId": "bullhornFaxNoteAction"
+                }
+              }
             }
           ]
+        },
+        "feedback": {
+          "url": "https://docs.google.com/forms/d/e/1FAIpQLSd3vF5MVJ5RAo1Uldy0EwsibGR8ZVucPW4E3JUnyAkHz2_Zpw/viewform?usp=pp_url&entry.912199227={score}&entry.2052354973={crmName}&entry.844920872={feedback}&entry.1467064016={userName}&entry.1822789675={userEmail}&entry.800026675={version}",
+          "elements": [
+            {
+              "const": "pageDescription",
+              "title": "RingCentral App Connect is currently in beta. We welcome any problem reports, feedback, ideas and feature requests you may have.",
+              "type": "string",
+              "bold": false
+            },
+            {
+              "const": "scoreDescription",
+              "title": "How likely are you to recommend the App Connect to a friend or colleague?",
+              "type": "string",
+              "bold": true
+            },
+            {
+              "const": "score",
+              "title": "Score from 1 to 10",
+              "type": "selection",
+              "selections": [
+                {
+                  "const": "1",
+                  "title": "1"
+                },
+                {
+                  "const": "2",
+                  "title": "2"
+                },
+                {
+                  "const": "3",
+                  "title": "3"
+                },
+                {
+                  "const": "4",
+                  "title": "4"
+                },
+                {
+                  "const": "5",
+                  "title": "5"
+                },
+                {
+                  "const": "6",
+                  "title": "6"
+                },
+                {
+                  "const": "7",
+                  "title": "7"
+                },
+                {
+                  "const": "8",
+                  "title": "8"
+                },
+                {
+                  "const": "9",
+                  "title": "9"
+                },
+                {
+                  "const": "10",
+                  "title": "10"
+                }
+              ],
+              "required": true
+            },
+            {
+              "const": "feedback",
+              "title": "Feedback",
+              "type": "inputField",
+              "placeholder": "Please share your feedback...",
+              "required": true
+            }
+          ]
+        },
+        "useContactSearch": true
+      }
+    },
+    "netsuite": {
+      "environment": {
+        "type": "dynamic",
+        "urlIdentifier": "*.app.netsuite.com/app*",
+        "instructions": [
+          "Login to your NetSuite account",
+          "Copy the whole url and paste it here"
+        ]
+      },
+      "urlIdentifier": "*.app.netsuite.com/app*",
+      "developer": {
+        "name": "RingCentral Labs",
+        "url": "https://labs.ringcentral.com"
+      },
+      "logoUrl": "https://raw.githubusercontent.com/ringcentral/rc-unified-crm-extension/main/docs/img/CRMLogos/Netsuite_Logo.png",
+      "documentationUrl": "https://ringcentral.github.io/rc-unified-crm-extension/crm/netsuite/",
+      "releaseNotesUrl": "https://ringcentral.github.io/rc-unified-crm-extension/release-notes/",
+      "getSupportUrl": "https://community.ringcentral.com/topic/new?fid=22",
+      "writeReviewUrl": "https://chromewebstore.google.com/detail/ringcentral-crm-extension/kkhkjhafgdlihndcbnebljipgkandkhh/reviews",
+      "name": "netsuite",
+      "embedUrls": [
+        "https://*.app.netsuite.com/*"
+      ],
+      "serverSideLogging": {
+        "url": "https://crm-logging.labs.ringcentral.com",
+        "useAdminAssignedUserToken": false,
+        "enableUserMapping": true
+      },
+      "displayName": "NetSuite",
+      "auth": {
+        "type": "oauth",
+        "oauth": {
+          "authUrl": "https://system.netsuite.com/app/login/oauth2/authorize.nl",
+          "clientId": "0bc4b1f329aefe9320d80ae080216faccd19c9cf11c19256d7440b25df6b1b5a",
+          "redirectUri": "https://ringcentral.github.io/ringcentral-embeddable/redirect.html",
+          "scope": "scope=restlets+rest_webservices",
+          "customState": "fillerString,platform=netsuite"
         }
       },
-      "logFormat": "text/plain",
-      "urlIdentifier": "*.app.netsuite.com/app*",
       "settings": [
         {
+          "id": "netsuiteOptions",
+          "type": "section",
+          "name": "NetSuite options",
           "items": [
             {
+              "id": "phoneFieldsId",
               "type": "option",
-              "checkbox": true,
+              "name": "Phone fields to search",
               "options": [
                 {
-                  "name": "Main Phone",
-                  "id": "phone"
+                  "id": "phone",
+                  "name": "Main Phone"
                 },
                 {
-                  "name": "Mobile Phone",
-                  "id": "mobilePhone"
+                  "id": "mobilePhone",
+                  "name": "Mobile Phone"
                 },
                 {
-                  "name": "Home Phone",
-                  "id": "homePhone"
+                  "id": "homePhone",
+                  "name": "Home Phone"
                 },
                 {
                   "id": "officePhone",
@@ -1828,6 +1420,9 @@
                   "name": "Alternate Phone"
                 }
               ],
+              "multiple": true,
+              "required": true,
+              "checkbox": true,
               "defaultValue": [
                 "phone",
                 "mobilePhone",
@@ -1835,17 +1430,12 @@
                 "officePhone",
                 "altPhone"
               ],
-              "description": "Select the fields to search. The fewer searched, the more performant lookups will be.",
-              "required": true,
-              "name": "Phone fields to search",
-              "multiple": true,
-              "id": "phoneFieldsId"
+              "description": "Select the fields to search. The fewer searched, the more performant lookups will be."
             },
             {
               "id": "contactsSearchId",
-              "multiple": true,
-              "required": true,
-              "description": "Select the entities to search for. The fewer searched, the more performant lookups will be",
+              "type": "option",
+              "name": "Entities to search",
               "options": [
                 {
                   "id": "contact",
@@ -1860,138 +1450,127 @@
                   "name": "Vendors"
                 }
               ],
+              "multiple": true,
+              "required": true,
               "checkbox": true,
-              "name": "Entities to search",
-              "type": "option",
               "defaultValue": [
                 "contact",
                 "customer",
                 "vendor"
-              ]
+              ],
+              "description": "Select the entities to search for. The fewer searched, the more performant lookups will be"
             },
             {
-              "name": "Sales Order logging",
-              "defaultValue": false,
-              "description": "When enabled, calls can be optionally associated with sales orders.",
               "id": "enableSalesOrderLogging",
-              "type": "boolean"
+              "type": "boolean",
+              "name": "Sales Order logging",
+              "description": "When enabled, calls can be optionally associated with sales orders.",
+              "defaultValue": false
             },
             {
+              "id": "enableOpportunityLogging",
               "type": "boolean",
-              "description": "When enabled, calls can be optionally associated with opportunities",
               "name": "Opportunity logging",
-              "defaultValue": false,
-              "id": "enableOpportunityLogging"
+              "description": "When enabled, calls can be optionally associated with opportunities",
+              "defaultValue": false
             }
-          ],
-          "id": "netsuiteOptions",
-          "type": "section",
-          "name": "NetSuite options"
+          ]
         }
       ],
-      "redirectUri": "https://ringcentral.github.io/ringcentral-embeddable/redirect.html",
-      "contactPageUrl": "https://{hostname}/app/common/entity/{contactType}.nl?id={contactId}&source=ringcentral"
-    },
-    "googleSheets": {
-      "developerInfo": {
-        "name": "RingCentral Labs",
-        "websiteUrl": "https://appconnect.labs.ringcentral.com/"
-      },
-      "contactTypes": [],
-      "releaseNotesUrl": "https://ringcentral.github.io/rc-unified-crm-extension/release-notes/",
-      "enableFallbackContactPageUrl": false,
-      "enableExtensionNumberLoggingSetting": false,
-      "logPageUrl": "https://{hostname}/spreadsheets/d/{logId}",
-      "serverUrl": "https://unified-crm-extension.labs.ringcentral.com",
-      "supportReportIssue": true,
-      "urlIdentifier": "*.docs.google.com/spreadsheets",
-      "developer": {
-        "name": "RingCentral Labs",
-        "url": "https://labs.ringcentral.com"
-      },
-      "getSupportUrl": "https://community.ringcentral.com/topic/new?fid=22",
-      "canOpenLogPage": false,
-      "embeddedOnCrmPage": {},
-      "embedUrls": [
-        "https://docs.google.com/*"
+      "platform": "netsuite",
+      "contactPageUrl": "https://{hostname}/app/common/entity/{contactType}.nl?id={contactId}&source=ringcentral",
+      "logPageUrl": "https://{hostname}/app/crm/calendar/call.nl?id={logId}",
+      "canOpenLogPage": true,
+      "contactTypes": [
+        {
+          "display": "Customer",
+          "value": "custjob"
+        },
+        {
+          "display": "Contact",
+          "value": "contact"
+        },
+        {
+          "display": "Vendor",
+          "value": "vendor"
+        },
+        {
+          "display": "Lead",
+          "value": "lead"
+        },
+        {
+          "display": "Prospect",
+          "value": "prospect"
+        }
       ],
-      "documentationUrl": "https://ringcentral.github.io/rc-unified-crm-extension/crm",
-      "settings": [],
-      "serverSideLogging": {
-        "url": "https://crm-logging.labs.ringcentral.com",
-        "useAdminAssignedUserToken": false
-      },
-      "writeReviewUrl": "https://chromewebstore.google.com/detail/ringcentral-crm-extension/kkhkjhafgdlihndcbnebljipgkandkhh/reviews",
-      "platform": "googleSheets",
-      "logFormat": "text/plain",
-      "fallbackContactPageUrl": "",
-      "description": "",
-      "environment": {
-        "url": "https://docs.google.com/spreadsheets",
-        "type": "fixed"
-      },
-      "name": "googleSheets",
-      "displayName": "Google Sheets (Beta)",
-      "auth": {
-        "oauth": {
-          "redirectUri": "https://ringcentral.github.io/ringcentral-embeddable/redirect.html",
-          "clientId": "367818015386-1stdjqph9nibo5f2eqiiso12tikqtenp.apps.googleusercontent.com",
-          "customState": "platform=googleSheets",
-          "authUrl": "https://accounts.google.com/o/oauth2/auth",
-          "scope": "access_type=offline&prompt=consent&scope=https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email"
-        },
-        "apiKey": {
-          "page": {
-            "title": "API key authentication",
-            "content": [
-              {
-                "const": "apiKey",
-                "title": "API key",
-                "required": true,
-                "type": "string"
-              }
-            ]
-          }
-        },
-        "type": "oauth"
-      },
-      "version": "2.0.0",
-      "useLicense": false,
-      "contactPageUrl": "",
-      "redirectUri": "https://ringcentral.github.io/ringcentral-embeddable/redirect.html",
       "page": {
+        "callLog": {
+          "additionalFields": [
+            {
+              "const": "salesorder",
+              "title": "SalesOrder",
+              "type": "selection",
+              "contactDependent": true
+            },
+            {
+              "const": "opportunity",
+              "title": "Opportunity",
+              "type": "selection",
+              "contactDependent": true
+            }
+          ]
+        },
+        "messageLog": {
+          "additionalFields": [
+            {
+              "const": "salesorder",
+              "title": "SalesOrder",
+              "type": "selection",
+              "contactDependent": true
+            },
+            {
+              "const": "opportunity",
+              "title": "Opportunity",
+              "type": "selection",
+              "contactDependent": true
+            }
+          ]
+        },
         "feedback": {
           "url": "https://docs.google.com/forms/d/e/1FAIpQLSd3vF5MVJ5RAo1Uldy0EwsibGR8ZVucPW4E3JUnyAkHz2_Zpw/viewform?usp=pp_url&entry.912199227={score}&entry.2052354973={crmName}&entry.844920872={feedback}&entry.1467064016={userName}&entry.1822789675={userEmail}&entry.800026675={version}",
           "elements": [
             {
+              "const": "pageDescription",
               "title": "RingCentral App Connect is currently in beta. We welcome any problem reports, feedback, ideas and feature requests you may have.",
-              "bold": false,
               "type": "string",
-              "const": "pageDescription"
+              "bold": false
             },
             {
-              "bold": true,
-              "type": "string",
               "const": "scoreDescription",
-              "title": "How likely are you to recommend the App Connect to a friend or colleague?"
+              "title": "How likely are you to recommend the App Connect to a friend or colleague?",
+              "type": "string",
+              "bold": true
             },
             {
+              "const": "score",
+              "title": "Score from 1 to 10",
+              "type": "selection",
               "selections": [
                 {
-                  "title": "1",
-                  "const": "1"
+                  "const": "1",
+                  "title": "1"
                 },
                 {
                   "const": "2",
                   "title": "2"
                 },
                 {
-                  "title": "3",
-                  "const": "3"
+                  "const": "3",
+                  "title": "3"
                 },
                 {
-                  "title": "4",
-                  "const": "4"
+                  "const": "4",
+                  "title": "4"
                 },
                 {
                   "const": "5",
@@ -2002,48 +1581,154 @@
                   "title": "6"
                 },
                 {
-                  "title": "7",
-                  "const": "7"
+                  "const": "7",
+                  "title": "7"
                 },
                 {
-                  "title": "8",
-                  "const": "8"
+                  "const": "8",
+                  "title": "8"
                 },
                 {
-                  "title": "9",
-                  "const": "9"
+                  "const": "9",
+                  "title": "9"
                 },
                 {
-                  "title": "10",
-                  "const": "10"
+                  "const": "10",
+                  "title": "10"
                 }
               ],
-              "required": true,
-              "type": "selection",
-              "const": "score",
-              "title": "Score from 1 to 10"
+              "required": true
             },
             {
+              "const": "feedback",
               "title": "Feedback",
-              "required": true,
-              "placeholder": "Please share your feedback...",
               "type": "inputField",
-              "const": "feedback"
+              "placeholder": "Please share your feedback...",
+              "required": true
             }
           ]
         },
-        "disableContactCache": false,
+        "useContactSearch": true
+      }
+    },
+    "googleSheets": {
+      "environment": {
+        "type": "fixed",
+        "url": "https://docs.google.com/spreadsheets"
+      },
+      "developer": {
+        "name": "RingCentral Labs",
+        "url": "https://labs.ringcentral.com"
+      },
+      "urlIdentifier": "*.docs.google.com/spreadsheets",
+      "logoUrl": "https://raw.githubusercontent.com/ringcentral/rc-unified-crm-extension/main/docs/img/CRMLogos/Google_Sheets_Logo_256px.png",
+      "documentationUrl": "https://ringcentral.github.io/rc-unified-crm-extension/crm",
+      "releaseNotesUrl": "https://ringcentral.github.io/rc-unified-crm-extension/release-notes/",
+      "getSupportUrl": "https://community.ringcentral.com/topic/new?fid=22",
+      "writeReviewUrl": "https://chromewebstore.google.com/detail/ringcentral-crm-extension/kkhkjhafgdlihndcbnebljipgkandkhh/reviews",
+      "name": "googleSheets",
+      "embedUrls": [
+        "https://docs.google.com/*"
+      ],
+      "serverSideLogging": {
+        "url": "https://crm-logging.labs.ringcentral.com",
+        "useAdminAssignedUserToken": false
+      },
+      "displayName": "Google Sheets (Beta)",
+      "auth": {
+        "type": "oauth",
+        "oauth": {
+          "authUrl": "https://accounts.google.com/o/oauth2/auth",
+          "clientId": "367818015386-1stdjqph9nibo5f2eqiiso12tikqtenp.apps.googleusercontent.com",
+          "redirectUri": "https://ringcentral.github.io/ringcentral-embeddable/redirect.html",
+          "scope": "access_type=offline&prompt=consent&scope=https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email",
+          "customState": "platform=googleSheets"
+        }
+      },
+      "platform": "googleSheets",
+      "logPageUrl": "https://{hostname}/spreadsheets/d/{logId}",
+      "canOpenLogPage": false,
+      "settings": [],
+      "page": {
+        "callLog": {
+          "additionalFields": []
+        },
         "messageLog": {
           "additionalFields": []
         },
-        "useContactSearch": false,
-        "callLog": {
-          "additionalFields": [],
-          "logPageUrl": "https://{hostname}/spreadsheets/d/{logId}",
-          "canOpenLogPage": false
+        "feedback": {
+          "url": "https://docs.google.com/forms/d/e/1FAIpQLSd3vF5MVJ5RAo1Uldy0EwsibGR8ZVucPW4E3JUnyAkHz2_Zpw/viewform?usp=pp_url&entry.912199227={score}&entry.2052354973={crmName}&entry.844920872={feedback}&entry.1467064016={userName}&entry.1822789675={userEmail}&entry.800026675={version}",
+          "elements": [
+            {
+              "const": "pageDescription",
+              "title": "RingCentral App Connect is currently in beta. We welcome any problem reports, feedback, ideas and feature requests you may have.",
+              "type": "string",
+              "bold": false
+            },
+            {
+              "const": "scoreDescription",
+              "title": "How likely are you to recommend the App Connect to a friend or colleague?",
+              "type": "string",
+              "bold": true
+            },
+            {
+              "const": "score",
+              "title": "Score from 1 to 10",
+              "type": "selection",
+              "selections": [
+                {
+                  "const": "1",
+                  "title": "1"
+                },
+                {
+                  "const": "2",
+                  "title": "2"
+                },
+                {
+                  "const": "3",
+                  "title": "3"
+                },
+                {
+                  "const": "4",
+                  "title": "4"
+                },
+                {
+                  "const": "5",
+                  "title": "5"
+                },
+                {
+                  "const": "6",
+                  "title": "6"
+                },
+                {
+                  "const": "7",
+                  "title": "7"
+                },
+                {
+                  "const": "8",
+                  "title": "8"
+                },
+                {
+                  "const": "9",
+                  "title": "9"
+                },
+                {
+                  "const": "10",
+                  "title": "10"
+                }
+              ],
+              "required": true
+            },
+            {
+              "const": "feedback",
+              "title": "Feedback",
+              "type": "inputField",
+              "placeholder": "Please share your feedback...",
+              "required": true
+            }
+          ]
         }
-      },
-      "logoUrl": "https://raw.githubusercontent.com/ringcentral/rc-unified-crm-extension/main/docs/img/CRMLogos/Google_Sheets_Logo_256px.png"
+      }
     },
     "gohighlevel": {
       "environment": {
@@ -2217,5 +1902,5 @@
       ]
     }
   },
-  "version": "2.0.7"
+  "version": "1.6.35"
 }

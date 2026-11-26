@@ -5,14 +5,12 @@ const axios = /** @type {any} */ (require('axios'));
 const moment = /** @type {any} */ (require('moment'));
 const url = /** @type {any} */ (require('url'));
 const { parsePhoneNumber } = /** @type {any} */ (require('awesome-phonenumber'));
-const jwt = /** @type {any} */ (require('@app-connect/core/lib/jwt'));
-const { UserModel } = /** @type {any} */ (require('@app-connect/core/models/userModel'));
-const { AdminConfigModel } = /** @type {any} */ (require('@app-connect/core/models/adminConfigModel'));
-const { findMappedCrmUserIdBySubmission } = /** @type {any} */ (require('@app-connect/core/lib/userMapping'));
-const { LOG_DETAILS_FORMAT_TYPE } = /** @type {any} */ (require('@app-connect/core/lib/constants'));
-const logger = /** @type {any} */ (require('@app-connect/core/lib/logger'));
-const { handleDatabaseError } = /** @type {any} */ (require('@app-connect/core/lib/errorHandler'));
-const { CONNECTED_SENTINEL, recordDealerConnection } = require('./dealerUsage');
+const jwt = /** @type {any} */ (require('../../../packages/core/lib/jwt'));
+const { UserModel } = /** @type {any} */ (require('../../../packages/core/models/userModel'));
+const { AdminConfigModel } = /** @type {any} */ (require('../../../packages/core/models/adminConfigModel'));
+const { LOG_DETAILS_FORMAT_TYPE } = /** @type {any} */ (require('../../../packages/core/lib/constants'));
+const logger = /** @type {any} */ (require('../../../packages/core/lib/logger'));
+const { handleDatabaseError } = /** @type {any} */ (require('../../../packages/core/lib/errorHandler'));
 
 const API_BASE_URL = 'https://api.vinsolutions.com';
 const VINSOLUTIONS_TOKEN_URI = 'https://authentication.vinsolutions.com/connect/token';
@@ -21,6 +19,8 @@ const GATEWAY_JSON = 'application/json';
 const LEAD_MANAGEMENT_V3 = 'application/vnd.coxauto.v3+json';
 const CALL_TRACKING_V1 = 'application/vnd.coxauto.v1+json';
 const TOKEN_EXPIRY_BUFFER_MINUTES = 5;
+/** Core requires user.accessToken to be set; VinSolutions API tokens live in platformAdditionalInfo only. */
+const CONNECTED_SENTINEL = 'vinsolutions-connected';
 
 /**
  * OAuth token profiles for VinSolutions.
@@ -172,47 +172,6 @@ function buildCallTrackingHeaders({ accessToken, user, withContentType = true })
         headers['Content-Type'] = CALL_TRACKING_V1;
     }
     return headers;
-}
-
-async function getManagedAuthOptions({ fieldConst, accountValues}){
-
-    console.log({m:'getManagedAuthOptions', fieldConst, accountValues});
-    const dealerId = accountValues?.dealerId;
-    if (!dealerId) {
-        return [];
-    }
-
-    try {
-        const tokenData = await fetchAccessToken(TOKEN_TYPES.LEAD_MANAGEMENT);
-        const headers = buildGatewayHeaders({
-            accessToken: tokenData.accessToken,
-            user: null,
-            withContentType: true
-        });
-        const response = await axios.get(`${API_BASE_URL}/gateway/v1/tenant/user`, {
-            headers,
-            params: { dealerId }
-        });
-
-        return (response.data || []).map((entry) => {
-            const fullName = entry.FullName
-                || `${entry.FirstName || ''} ${entry.LastName || ''}`.trim()
-                || String(entry.UserId);
-            const email = (entry.EmailAddress || '').trim();
-            return {
-                value: String(entry.UserId),
-                label: email ? `${fullName} + ${email}` : fullName
-            };
-        });
-    }
-    catch (error) {
-        logger.error('VinSolutions getManagedAuthOptions failed', {
-            stack: error.stack,
-            dealerId,
-            fieldConst
-        });
-        throw error;
-    }
 }
 
 async function fetchAllAccessTokens() {
@@ -594,7 +553,6 @@ async function getUserInfo({ additionalInfo }) {
 }
 
 async function postSaveUserInfo({ userInfo }) {
-    const connectedAt = new Date();
     const user = await UserModel.findByPk(userInfo.id);
     if (!user) {
         return userInfo;
@@ -608,15 +566,6 @@ async function postSaveUserInfo({ userInfo }) {
     }
     catch (error) {
         handleDatabaseError(error, 'Error saving VinSolutions platformAdditionalInfo');
-    }
-    const dealerId = String(user.platformAdditionalInfo?.dealerId ?? '');
-    if (/^[1-9][0-9]*$/.test(dealerId)) {
-        try {
-            await recordDealerConnection(dealerId, connectedAt);
-        }
-        catch (error) {
-            handleDatabaseError(error, 'Error recording a VinSolutions dealer connection');
-        }
     }
     return userInfo;
 }
@@ -848,7 +797,11 @@ async function resolveAssignedCrmUserId({ user, additionalSubmission, hashedAcco
     }
 
     const adminConfig = await AdminConfigModel.findByPk(hashedAccountId);
-    const mappedUserId = findMappedCrmUserIdBySubmission(adminConfig?.userMappings, additionalSubmission);
+    const mappedUserId = adminConfig?.userMappings?.find((mapping) => (
+        typeof mapping.rcExtensionId === 'string'
+            ? mapping.rcExtensionId === additionalSubmission.adminAssignedUserRcId
+            : mapping.rcExtensionId.includes(additionalSubmission.adminAssignedUserRcId)
+    ))?.crmUserId;
 
     return mappedUserId || user.platformAdditionalInfo.crmUserId;
 }
@@ -1076,35 +1029,6 @@ async function updateCallLog({
     }
 }
 
-// Applies the call log form's lead to a call that is already logged, such as one logged by server-side call logging.
-async function upsertCallDisposition({ user, existingCallLog, dispositions }) {
-    const callDetailId = existingCallLog.thirdPartyLogId;
-    if (!dispositions?.leads || !callDetailId) {
-        return {
-            logId: null
-        };
-    }
-    const accessToken = await ensureAccessToken(user, TOKEN_TYPES.CALL_TRACKING);
-    const { dealerId } = getDealerContext(user);
-    const crmUserId = await resolveAssignedCrmUserId({ user, additionalSubmission: dispositions, hashedAccountId: null });
-    await axios.patch(
-        `${API_BASE_URL}/calldetails/id/${callDetailId}`,
-        {
-            providerName: getProviderName(),
-            vinProperties: {
-                dealerId,
-                userId: Number(crmUserId),
-                leadId: Number(dispositions.leads)
-            }
-        },
-        {
-            headers: buildCallTrackingHeaders({ accessToken, user })
-        });
-    return {
-        logId: callDetailId
-    };
-}
-
 function getMessageType({ recordingLink, faxDocLink }) {
     if (recordingLink) {
         return 'Voicemail';
@@ -1181,6 +1105,7 @@ async function putLeadNotes({ user, leadId, notes }) {
         vehiclesOfInterest: null,
         notes
     };
+    console.log({m:'putLeadNotes', leadId, body});
     return axios.put(`${API_BASE_URL}/leads/id/${leadId}`, body, {
         headers: buildLeadManagementHeaders({ accessToken, user, withContentType: true })
     });
@@ -1301,6 +1226,7 @@ async function updateMessageLog({
 }
 
 async function createLead({ user, contactInfo }) {
+    console.log({m:'createLead', user, contactInfo});
     let leadId=null;
     // Fetch lead sources from VinSolutions and extract the first item from the items array
     const { dealerId } = getDealerContext(user);
@@ -1326,9 +1252,11 @@ async function createLead({ user, contactInfo }) {
         //TODO will add logic to fetch relevent lead source
         if (items.length > 0) {
             firstLeadSource = items[0];
+            console.log({m:'firstLeadSource', firstLeadSource});
         const contactId = contactInfo.id;
         const dealerIdForContact =  dealerId;
         const userIdForContact =  user?.platformAdditionalInfo?.crmUserId;
+        console.log({m:'data', contactId, dealerIdForContact, userIdForContact});
 
         const data = {
             leadSource: firstLeadSource.href,
@@ -1373,10 +1301,8 @@ exports.createContact = createContact;
 exports.createCallLog = createCallLog;
 exports.getCallLog = getCallLog;
 exports.updateCallLog = updateCallLog;
-exports.upsertCallDisposition = upsertCallDisposition;
 exports.createMessageLog = createMessageLog;
 exports.updateMessageLog = updateMessageLog;
 exports.getUserList = getUserList;
-exports.getManagedAuthOptions = getManagedAuthOptions;
 
 export {};

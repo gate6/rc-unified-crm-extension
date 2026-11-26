@@ -29,14 +29,12 @@ function getCompilerOptions() {
     const rawConfig = JSON.parse(fs.readFileSync(tsconfigPath, 'utf8'));
     const parsed = ts.convertCompilerOptionsFromJson(rawConfig.compilerOptions || {}, rootDir);
 
-    // Coverage is reported against the original .ts lines only when Jest gets a
-    // source map back; without one, lcov/Codecov use transpiled line numbers.
     compilerOptions = {
         ...parsed.options,
         module: ts.ModuleKind.CommonJS,
-        sourceMap: true,
+        sourceMap: false,
         inlineSourceMap: false,
-        inlineSources: true
+        inlineSources: false
     };
 
     return compilerOptions;
@@ -105,7 +103,7 @@ module.exports = {
     getCacheKey(sourceText, sourcePath, transformOptions) {
         const transformerSource = fs.readFileSync(__filename, 'utf8');
         return crypto
-            .createHash('sha256')
+            .createHash('sha1')
             .update(sourceText)
             .update(sourcePath)
             .update(transformerSource)
@@ -121,10 +119,7 @@ module.exports = {
             reportDiagnostics: false
         });
 
-        return {
-            code: output.outputText.replace(/\n\/\/# sourceMappingURL=.*$/, ''),
-            map: output.sourceMapText ? JSON.parse(output.sourceMapText) : null
-        };
+        return { code: output.outputText };
     }
 };
 

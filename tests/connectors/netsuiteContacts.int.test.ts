@@ -399,99 +399,6 @@ describe('NetSuite contact creation branches', () => {
         );
     });
 
-    test('updateCallLog attaches a long transcript file to an existing folder', async () => {
-        const longTranscript = 'transcript '.repeat(500);
-        const composedLogDetails = `- Note: Long call\n- Transcript:\nold transcript\n--- END\n${'x'.repeat(3600)}`;
-        axios.patch.mockResolvedValueOnce({});
-        axios.get.mockResolvedValueOnce({
-            data: {
-                success: true,
-                results: [{ id: 3003 }]
-            }
-        });
-        axios.post
-            .mockResolvedValueOnce({
-                data: {
-                    fileId: 3004
-                }
-            })
-            .mockResolvedValueOnce({});
-
-        const result = await netsuite.updateCallLog({
-            user: {
-                ...user,
-                userSettings: {
-                    addCallLogDateTime: { value: false }
-                }
-            },
-            existingCallLog: {
-                thirdPartyLogId: '4002'
-            },
-            authHeader,
-            subject: 'Existing Folder Call',
-            note: 'Long call',
-            transcript: longTranscript,
-            composedLogDetails
-        });
-
-        expect(result.returnMessage.messageType).toBe('success');
-        expect(axios.post).toHaveBeenNthCalledWith(
-            1,
-            'https://1234567.restlets.api.netsuite.com/app/site/hosting/restlet.nl?script=customscript_createappconnectfile&deploy=customdeploy_createappconnectfile',
-            expect.objectContaining({
-                folderId: 3003,
-                fileName: 'Existing Folder Call 4002',
-                content: longTranscript
-            }),
-            {
-                headers: { Authorization: authHeader, 'Content-Type': 'application/json' }
-            }
-        );
-        expect(axios.post).toHaveBeenNthCalledWith(
-            2,
-            'https://1234567.restlets.api.netsuite.com/app/site/hosting/restlet.nl?script=customscript_attachfilewithphonecalls&deploy=customdeploy_attachfilewithphonecalls',
-            {
-                phoneCallId: '4002',
-                fileId: 3004
-            },
-            {
-                headers: { Authorization: authHeader, 'Content-Type': 'application/json' }
-            }
-        );
-    });
-
-    test('updateCallLog skips file upload when the folder lookup returns no usable folder', async () => {
-        const longTranscript = 'transcript '.repeat(500);
-        const composedLogDetails = `- Note: Long call\n- Transcript:\nold transcript\n--- END\n${'x'.repeat(3600)}`;
-        axios.patch.mockResolvedValueOnce({});
-        axios.get.mockResolvedValueOnce({
-            data: {
-                success: true,
-                results: []
-            }
-        });
-
-        const result = await netsuite.updateCallLog({
-            user: {
-                ...user,
-                userSettings: {
-                    addCallLogDateTime: { value: false }
-                }
-            },
-            existingCallLog: {
-                thirdPartyLogId: '4003'
-            },
-            authHeader,
-            subject: 'No Folder Call',
-            note: 'Long call',
-            transcript: longTranscript,
-            composedLogDetails
-        });
-
-        expect(result.returnMessage.messageType).toBe('success');
-        expect(axios.post).not.toHaveBeenCalled();
-    });
-
     test('createAppointment falls back to fetched timezone when offset is missing', async () => {
         axios.get
             .mockResolvedValueOnce({
@@ -727,15 +634,15 @@ describe('NetSuite contact creation branches', () => {
         });
     });
 
-    test('getUserInfo uses the authenticated user id and skips subsidiary permission when OneWorld is off', async () => {
+    test('getUserInfo parses callback parameters and skips subsidiary permission when OneWorld is off', async () => {
         const query = {
             hostname: user.hostname,
-            callbackUri: 'https://ringcentral.github.io/ringcentral-embeddable/redirect.html?entity=999&company=VICTIMCO&role=3'
+            callbackUri: 'https://ringcentral.github.io/ringcentral-embeddable/redirect.html?entity=42&company=1234567&role=3'
         };
         axios.get
             .mockResolvedValueOnce({
                 data: {
-                    id: 42,
+                    id: 'current-user',
                     name: 'NetSuite User',
                     email: 'user@example.com',
                     subsidiary: ''
@@ -769,16 +676,18 @@ describe('NetSuite contact creation branches', () => {
             name: 'NetSuite User'
         });
         expect(result.platformUserInfo.platformAdditionalInfo.oneWorldEnabled).toBe(false);
-        expect('entity' in query).toBe(false);
-        expect('company' in query).toBe(false);
-        expect('role' in query).toBe(false);
+        expect(query).toMatchObject({
+            entity: '42',
+            company: '1234567',
+            role: '3'
+        });
     });
 
-    test('getUserInfo connects without callback entity or company', async () => {
+    test('getUserInfo returns warning when required callback parameters are missing', async () => {
         axios.get
             .mockResolvedValueOnce({
                 data: {
-                    id: 42,
+                    id: 'current-user',
                     name: 'NetSuite User',
                     email: 'user@example.com',
                     subsidiary: 10
@@ -811,8 +720,13 @@ describe('NetSuite contact creation branches', () => {
             }
         });
 
-        expect(result.successful).toBe(true);
-        expect(result.platformUserInfo.id).toBe('42-1234567-netsuite');
+        expect(result).toMatchObject({
+            successful: false,
+            returnMessage: {
+                messageType: 'warning',
+                message: 'Missing required NetSuite parameters (entity or company). Please try reconnecting to NetSuite.'
+            }
+        });
     });
 
     test('createMessageLog logs shared SMS against sales order and swallows user note failures', async () => {

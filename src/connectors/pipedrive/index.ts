@@ -5,64 +5,15 @@ const axios = /** @type {any} */ (require('axios'));
 const moment = /** @type {any} */ (require('moment'));
 const url = /** @type {any} */ (require('url'));
 const { parsePhoneNumber } = /** @type {any} */ (require('awesome-phonenumber'));
-const jwt = /** @type {any} */ (require('@app-connect/core/lib/jwt'));
-const { UserModel } = /** @type {any} */ (require('@app-connect/core/models/userModel'));
-const { AdminConfigModel } = /** @type {any} */ (require('@app-connect/core/models/adminConfigModel'));
-const { findMappedCrmUserIdBySubmission } = /** @type {any} */ (require('@app-connect/core/lib/userMapping'));
-const { LOG_DETAILS_FORMAT_TYPE } = /** @type {any} */ (require('@app-connect/core/lib/constants'));
-const logger = /** @type {any} */ (require('@app-connect/core/lib/logger'));
-const { handleDatabaseError } = /** @type {any} */ (require('@app-connect/core/lib/errorHandler'));
-const { getAccountData } = /** @type {any} */ (require('@app-connect/core/lib/accountData'));
+const jwt = /** @type {any} */ (require('../../../packages/core/lib/jwt'));
+const { UserModel } = /** @type {any} */ (require('../../../packages/core/models/userModel'));
+const { AdminConfigModel } = /** @type {any} */ (require('../../../packages/core/models/adminConfigModel'));
+const { LOG_DETAILS_FORMAT_TYPE } = /** @type {any} */ (require('../../../packages/core/lib/constants'));
+const logger = /** @type {any} */ (require('../../../packages/core/lib/logger'));
+const { handleDatabaseError } = /** @type {any} */ (require('../../../packages/core/lib/errorHandler'));
 
 function getAuthType() {
     return 'oauth';
-}
-
-// Account-level data registry. Consumed by @app-connect/core getAccountData (lazy 24h TTL refresh)
-// and the GET /accountData endpoint. See .scratch/account-level-data/PRD.md
-const accountData = {
-    activityTypes: {
-        fetch: async ({ user, authHeader }) => {
-            const res = await axios.get(`https://${user.hostname}/v1/activityTypes`, { headers: { 'Authorization': authHeader } });
-            return res.data.data.filter(t => t.active_flag).map(t => ({ const: t.key_string, title: t.name }));
-        }
-    }
-};
-
-// Resolution priority: admin-configured type (Admin tab -> Account settings) -> stale-config
-// force refresh -> keyword auto-match on cached list -> no-match force refresh (self-heal) -> null
-async function resolveActivityType({ user, authHeader, hashedAccountId, settingId, keyword }) {
-    let configuredKeyString = null;
-    if (hashedAccountId) {
-        const adminConfig = await AdminConfigModel.findByPk(hashedAccountId);
-        configuredKeyString = adminConfig?.userSettings?.[settingId]?.value || null;
-    }
-    let activityTypes = await getAccountData({ platform: 'pipedrive', user, authHeader, dataKey: 'activityTypes' });
-    if (configuredKeyString) {
-        // Exact key_string match first; then tolerate casing/whitespace (e.g. 'Task' vs 'task').
-        // Always return the real key_string from Pipedrive, not the stored value.
-        const findConfigured = (types) => {
-            const wanted = String(configuredKeyString).trim().toLowerCase();
-            return types.find(t => t.const === configuredKeyString)
-                ?? types.find(t => String(t.const).toLowerCase() === wanted);
-        };
-        let configured = findConfigured(activityTypes);
-        if (configured) {
-            return configured.const;
-        }
-        // configured type no longer exists in cache; it may have been created/renamed recently
-        activityTypes = await getAccountData({ platform: 'pipedrive', user, authHeader, dataKey: 'activityTypes', forceRefresh: true });
-        configured = findConfigured(activityTypes);
-        if (configured) {
-            return configured.const;
-        }
-    }
-    let matched = activityTypes.find(t => t.title.toLowerCase().includes(keyword));
-    if (!matched) {
-        activityTypes = await getAccountData({ platform: 'pipedrive', user, authHeader, dataKey: 'activityTypes', forceRefresh: true });
-        matched = activityTypes.find(t => t.title.toLowerCase().includes(keyword));
-    }
-    return matched?.const ?? null;
 }
 
 function getLogFormatType() {
@@ -74,7 +25,7 @@ async function getOauthInfo() {
         clientId: process.env.PIPEDRIVE_CLIENT_ID,
         clientSecret: process.env.PIPEDRIVE_CLIENT_SECRET,
         accessTokenUri: process.env.PIPEDRIVE_ACCESS_TOKEN_URI,
-        redirectUri: process.env.PIPEDRIVE_REDIRECT_URI || 'https://unified-crm-extension.labs.ringcentral.com/pipedrive-redirect'
+        redirectUri: 'https://unified-crm-extension.labs.ringcentral.com/pipedrive-redirect'
     }
 }
 
@@ -434,7 +385,7 @@ async function createCallLog({ user, contactInfo, authHeader, callLog, additiona
 
         if (!assigneeId) {
             const adminConfig = await AdminConfigModel.findByPk(hashedAccountId);
-            assigneeId = findMappedCrmUserIdBySubmission(adminConfig?.userMappings, additionalSubmission);
+            assigneeId = adminConfig.userMappings?.find(mapping => typeof (mapping.rcExtensionId) === 'string' ? mapping.rcExtensionId == additionalSubmission.adminAssignedUserRcId : mapping.rcExtensionId.includes(additionalSubmission.adminAssignedUserRcId))?.crmUserId;
         }
     }
 
@@ -463,18 +414,19 @@ async function createCallLog({ user, contactInfo, authHeader, callLog, additiona
     if (assigneeId) {
         postBody.owner_id = Number(assigneeId);
     }
-    const callTypeKeyString = await resolveActivityType({ user, authHeader, hashedAccountId, settingId: 'pipedriveCallActivityType', keyword: 'call' });
-    if (!callTypeKeyString) {
+    const activityTypesResponse = await axios.get(`https://${user.hostname}/v1/activityTypes`, { headers: { 'Authorization': authHeader } });
+    const callType = activityTypesResponse.data.data.find(t => t.name.toLowerCase().includes('call') && t.active_flag);
+    if (!callType?.key_string) {
         return {
             logId: null,
             returnMessage: {
-                message: 'Call logging requires an active activity type containing the word "call" (case insensitive), or one explicitly assigned by an admin under Admin > Account settings.',
+                message: 'Call logging requires there is an active type containing the word "call" (case insensitive).',
                 messageType: 'error',
                 ttl: 2000
             }
         }
     }
-    postBody.type = callTypeKeyString;
+    postBody.type = callType.key_string;
     const addLogRes = await axios.post(
         `https://${user.hostname}/api/v2/activities`,
         postBody,
@@ -504,7 +456,7 @@ async function updateCallLog({ user, existingCallLog, authHeader, subject, durat
     let assigneeId = null;
     if (additionalSubmission?.isAssignedToUser) {
         const adminConfig = await AdminConfigModel.findByPk(hashedAccountId);
-        assigneeId = findMappedCrmUserIdBySubmission(adminConfig?.userMappings, additionalSubmission);
+        assigneeId = adminConfig.userMappings?.find(mapping => typeof (mapping.rcExtensionId) === 'string' ? mapping.rcExtensionId == additionalSubmission.adminAssignedUserRcId : mapping.rcExtensionId.includes(additionalSubmission.adminAssignedUserRcId))?.crmUserId;
     }
 
     let patchBody: any = {};
@@ -577,7 +529,7 @@ async function upsertCallDisposition({ user, existingCallLog, authHeader, dispos
     }
 }
 
-async function createMessageLog({ user, contactInfo, correspondents, sharedSMSLogContent, authHeader, message, additionalSubmission, recordingLink, faxDocLink, hashedAccountId }) {
+async function createMessageLog({ user, contactInfo, correspondents, sharedSMSLogContent, authHeader, message, additionalSubmission, recordingLink, faxDocLink }) {
     let extraDataTracking = {};
     let subject = '';
     let note = '';
@@ -595,12 +547,13 @@ async function createMessageLog({ user, contactInfo, correspondents, sharedSMSLo
     const orgId = personResponse.data.data.org_id ?? '';
     const timeUtc = sharedSMSLogContent ? moment(sharedSMSLogContent.conversationCreatedDate).utcOffset(0).format('HH:mm') : moment(message.creationTime).utcOffset(0).format('HH:mm')
     const dateUtc = sharedSMSLogContent ? moment(sharedSMSLogContent.conversationCreatedDate).utcOffset(0).format('YYYY-MM-DD') : moment(message.creationTime).utcOffset(0).format('YYYY-MM-DD');
-    const smsTypeKeyString = await resolveActivityType({ user, authHeader, hashedAccountId, settingId: 'pipedriveSMSActivityType', keyword: 'sms' });
-    if (!smsTypeKeyString) {
+    const activityTypesResponse = await axios.get(`https://${user.hostname}/v1/activityTypes`, { headers: { 'Authorization': authHeader } });
+    const smsType = activityTypesResponse.data.data.find(t => t.name.toLowerCase().includes('sms') && t.active_flag);
+    if (!smsType?.key_string) {
         return {
             logId: null,
             returnMessage: {
-                message: 'Message logging requires an active activity type containing the word "sms" (case insensitive), or one explicitly assigned by an admin under Admin > Account settings.',
+                message: 'Message logging requires there is an active type containing the word "sms" (case insensitive).',
                 messageType: 'error',
                 ttl: 2000
             }
@@ -655,7 +608,7 @@ async function createMessageLog({ user, contactInfo, correspondents, sharedSMSLo
         done: true,
         due_date: dateUtc,
         due_time: timeUtc,
-        type: smsTypeKeyString,
+        type: smsType ? smsType.key_string : 'call',
         participants: [
             {
                 person_id: Number(contactInfo.id),
@@ -802,6 +755,5 @@ exports.createContact = createContact;
 exports.unAuthorize = unAuthorize;
 exports.findContactWithName = findContactWithName;
 exports.getLogFormatType = getLogFormatType;
-exports.accountData = accountData;
 
-export { };
+export {};

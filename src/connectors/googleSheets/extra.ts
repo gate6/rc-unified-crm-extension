@@ -1,51 +1,38 @@
 // @ts-check
 
 const axios = /** @type {any} */ (require('axios'));
-const oauth = /** @type {any} */ (require('@app-connect/core/lib/oauth'));
+const oauth = /** @type {any} */ (require('../../../packages/core/lib/oauth'));
 const platformModule = /** @type {any} */ (require('./index'));
 const path = require('path');
-const { handleDatabaseError } = /** @type {any} */ (require('@app-connect/core/lib/errorHandler'));
-const adminCore = /** @type {any} */ (require('@app-connect/core/handlers/admin'));
-const util = /** @type {any} */ (require('@app-connect/core/lib/util'));
+const { handleDatabaseError } = /** @type {any} */ (require('../../../packages/core/lib/errorHandler'));
+const adminCore = /** @type {any} */ (require('../../../packages/core/handlers/admin'));
+const util = /** @type {any} */ (require('../../../packages/core/lib/util'));
 const GOOGLESHEET_PROJECT_ID = 367818015386;
-
-/** Serialize complete JavaScript literals without allowing HTML script termination. */
-function renderPickerTemplate(filePath: string, values: Record<string, unknown>): string {
-    const template = require('fs').readFileSync(filePath, 'utf8');
-    return template.replace(/\{(clientId|key|accessToken|projectId|serverUrl|rcAccessToken)\}/g, (_match: string, name: string) =>
-        JSON.stringify(String(values[name] ?? ''))
-            .replace(/</g, '\\u003c')
-            .replace(/>/g, '\\u003e')
-            .replace(/&/g, '\\u0026')
-            .replace(/\u2028/g, '\\u2028')
-            .replace(/\u2029/g, '\\u2029'));
-}
-
 async function renderPickerFile({ user }) {
     const oauthApp = oauth.getOAuthApp((await platformModule.getOauthInfo({ tokenUrl: user?.platformAdditionalInfo?.tokenUrl, hostname: user?.hostname })));
     user = await oauth.checkAndRefreshAccessToken(oauthApp, user);
     const filePath = path.join(__dirname, 'GooglePickerImp.html');
-    return renderPickerTemplate(filePath, {
-        clientId: process.env.GOOGLESHEET_CLIENT_ID,
-        key: process.env.GOOGLESHEET_KEY,
-        accessToken: user.accessToken,
-        projectId: GOOGLESHEET_PROJECT_ID,
-        serverUrl: process.env.APP_SERVER,
-    });
+    let fileContent = require('fs').readFileSync(filePath, 'utf8');
+    fileContent = fileContent.replace('{clientId}', process.env.GOOGLESHEET_CLIENT_ID);
+    fileContent = fileContent.replace('{key}', process.env.GOOGLESHEET_KEY);
+    fileContent = fileContent.replace('{accessToken}', user.accessToken);
+    fileContent = fileContent.replace('{projectId}', String(GOOGLESHEET_PROJECT_ID));
+    fileContent = fileContent.replace('{serverUrl}', process.env.APP_SERVER);
+    return fileContent;
 }
 
 async function renderAdminPickerFile({ user, rcAccessToken }) {
     const oauthApp = oauth.getOAuthApp((await platformModule.getOauthInfo({ tokenUrl: user?.platformAdditionalInfo?.tokenUrl, hostname: user?.hostname })));
     user = await oauth.checkAndRefreshAccessToken(oauthApp, user);
     const filePath = path.join(__dirname, 'AdminPickerImp.html');
-    return renderPickerTemplate(filePath, {
-        clientId: process.env.GOOGLESHEET_CLIENT_ID,
-        key: process.env.GOOGLESHEET_KEY,
-        accessToken: user.accessToken,
-        projectId: GOOGLESHEET_PROJECT_ID,
-        serverUrl: process.env.APP_SERVER,
-        rcAccessToken,
-    });
+    let fileContent = require('fs').readFileSync(filePath, 'utf8');
+    fileContent = fileContent.replace('{clientId}', process.env.GOOGLESHEET_CLIENT_ID);
+    fileContent = fileContent.replace('{key}', process.env.GOOGLESHEET_KEY);
+    fileContent = fileContent.replace('{accessToken}', user.accessToken);
+    fileContent = fileContent.replace('{projectId}', String(GOOGLESHEET_PROJECT_ID));
+    fileContent = fileContent.replace('{serverUrl}', process.env.APP_SERVER);
+    fileContent = fileContent.replace('{rcAccessToken}', rcAccessToken);
+    return fileContent;
 }
 async function createNewSheet({ user, data }) {
     const newSheetName = data.name ?? 'RingCentral App Connect Sheet';

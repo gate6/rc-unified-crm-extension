@@ -4,48 +4,32 @@ const {
     createCoreApp,
     connectorRegistry,
     proxyConnector
-} = /** @type {any} */ (require('@app-connect/core'));
+} = /** @type {any} */ (require('../packages/core'));
 const path = require('path');
-const { UserModel } = /** @type {any} */ (require('@app-connect/core/models/userModel'));
-const jwt = /** @type {any} */ (require('@app-connect/core/lib/jwt'));
-const axios = /** @type {any} */ (require('axios'));
-const bullhorn = /** @type {any} */ (require('./connectors/bullhorn'));
-const clio = /** @type {any} */ (require('./connectors/clio'));
-const googleSheets = /** @type {any} */ (require('./connectors/googleSheets'));
-const insightly = /** @type {any} */ (require('./connectors/insightly'));
-const netsuite = /** @type {any} */ (require('./connectors/netsuite'));
-const pipedrive = /** @type {any} */ (require('./connectors/pipedrive'));
-const redtail = /** @type {any} */ (require('./connectors/redtail'));
-const servicenow = /** @type {any} */ (require('./connectors/servicenow'));
-const serviceTitan = /** @type {any} */ (require('./connectors/servicetitan'));
-const monday = /** @type {any} */ (require('./connectors/monday'));
-const agencyzoom = /** @type {any} */ (require('./connectors/agencyzoom'));
+const { UserModel } = require('@app-connect/core/models/userModel');
+const jwt = require('@app-connect/core/lib/jwt');
+const axios = require('axios');
+const bullhorn = require('./connectors/bullhorn');
+const bullhornReport = require('./connectors/bullhorn/report');
+const clio = require('./connectors/clio');
+const googleSheets = require('./connectors/googleSheets');
+const insightly = require('./connectors/insightly');
+const netsuite = require('./connectors/netsuite');
+const pipedrive = require('./connectors/pipedrive');
+const redtail = require('./connectors/redtail');
+const servicenow = require('./connectors/servicenow');
+const serviceTitan = require('./connectors/servicetitan');
+const monday = require('./connectors/monday');
+const agencyzoom = require('./connectors/agencyzoom');
+// No explicit extension: resolves to extra.ts from source (ts-jest) and to extra.js from the
+// compiled build. Hardcoding ".js" broke every test suite that loads this entry, because only
+// extra.ts exists in src/ after the TypeScript migration.
+const googleSheetsExtra = require('./connectors/googleSheets/extra');
+const logger = require('@app-connect/core/lib/logger');
+const adminCore = require('@app-connect/core/handlers/admin');
 const vinsolutions = /** @type {any} */ (require('./connectors/vinsolutions'));
-const googleSheetsExtra = /** @type {any} */ (require('./connectors/googleSheets/extra'));
-const logger = /** @type {any} */ (require('@app-connect/core/lib/logger'));
-const adminCore = /** @type {any} */ (require('@app-connect/core/handlers/admin'));
+const googleDrivePlugin = /** @type {any} */ (require('./plugins/googleDrivePlugin'));
 const allCapPlugin = /** @type {any} */ (require('./plugins/allCapPlugin'));
-const supportAuth = /** @type {any} */ (require('./support/auth'));
-const supportCrm = /** @type {any} */ (require('./support/crm'));
-
-/**
- * Log internal failures without serializing request credentials back to clients.
- * Axios errors can include Authorization headers and request bodies in `config`.
- *
- * @param {any} res
- * @param {unknown} error
- * @param {string} message
- * @returns {any}
- */
-function sendInternalServerError(res, error, message) {
-    const safeError = /** @type {any} */ (error);
-    logger.error(message, {
-        message: safeError?.message,
-        stack: safeError?.stack,
-        status: safeError?.response?.status
-    });
-    return res.status(500).json({ error: 'Internal server error' });
-}
 
 // Register connectors
 connectorRegistry.setDefaultManifest(require('./connectors/manifest.json'));
@@ -81,6 +65,18 @@ connectorRegistry.registerConnector('proxy', proxyConnector);
 // Create Express app with core functionality
 const app = createCoreApp();
 
+const { PluginUserModel } = /** @type {any} */ (require('./plugins/models/pluginUserModel'));
+const { GoogleDriveFileModel } = /** @type {any} */ (require('./plugins/models/googleDriveFileModel'));
+async function initDB() {
+    if (!process.env.DISABLE_SYNC_DB_TABLE) {
+        console.log('creating db tables if not exist...');
+        await PluginUserModel.sync();
+        await GoogleDriveFileModel.sync();
+    }
+}
+
+initDB();
+
 // Add custom routes for specific connectors
 // Google Sheets specific routes
 app.get('/googleSheets/filePicker', async function (req, res) {
@@ -100,7 +96,8 @@ app.get('/googleSheets/filePicker', async function (req, res) {
         }
     }
     catch (e) {
-        sendInternalServerError(res, e, 'Error getting file picker');
+        logger.error('Error getting file picker', { stack: e.stack });
+        res.status(500).send(e);
     }
 });
 
@@ -133,7 +130,8 @@ app.post('/googleSheets/sheet', async function (req, res) {
         }
     }
     catch (e) {
-        sendInternalServerError(res, e, 'Error creating new sheet');
+        logger.error('Error creating new sheet', { stack: e.stack });
+        res.status(500).send(e);
     }
 });
 
@@ -155,7 +153,8 @@ app.delete('/googleSheets/sheet', async function (req, res) {
         }
     }
     catch (e) {
-        sendInternalServerError(res, e, 'Error removing sheet');
+        logger.error('Error removing sheet', { stack: e.stack });
+        res.status(500).send(e);
     }
 });
 
@@ -195,7 +194,7 @@ app.get('/admin/googleSheets/filePicker', async function (req, res) {
         }
     }
     catch (e) {
-        sendInternalServerError(res, e, 'Error getting admin Google Sheets file picker');
+        res.status(500).send(e);
     }
 });
 
@@ -233,7 +232,7 @@ app.post('/admin/googleSheets/sheet', async function (req, res) {
         }
     }
     catch (e) {
-        sendInternalServerError(res, e, 'Error creating admin Google Sheet');
+        res.status(500).send(e);
     }
 });
 
@@ -271,7 +270,7 @@ app.post('/admin/googleSheets/selectedSheet', async function (req, res) {
         }
     }
     catch (e) {
-        sendInternalServerError(res, e, 'Error selecting admin Google Sheet');
+        res.status(500).send(e);
     }
 });
 
@@ -297,7 +296,7 @@ app.get('/admin/googleSheets/config', async function (req, res) {
         }
     }
     catch (e) {
-        sendInternalServerError(res, e, 'Error getting admin Google Sheets config');
+        res.status(500).send(e);
     }
 });
 
@@ -307,7 +306,8 @@ app.get('/pipedrive-redirect', function (req, res) {
         res.sendFile(path.join(__dirname, 'connectors/pipedrive/redirect.html'));
     }
     catch (e) {
-        sendInternalServerError(res, e, 'Error getting Pipedrive redirect');
+        logger.error('Error getting pipedrive redirect', { stack: e.stack });
+        res.status(500).send(e);
     }
 });
 
@@ -315,48 +315,39 @@ app.delete('/pipedrive-redirect', async function (req, res) {
     try {
         const basicAuthHeader = Buffer.from(`${process.env.PIPEDRIVE_CLIENT_ID}:${process.env.PIPEDRIVE_CLIENT_SECRET}`).toString('base64');
         if (`Basic ${basicAuthHeader}` === req.get('authorization')) {
-            // Pipedrive's uninstall webhook sends its numeric user id, while our primary key is the
-            // string `${id}-pipedrive` (see connectors/pipedrive getUserInfo). Comparing the raw
-            // integer against the varchar column throws "operator does not exist: character
-            // varying = integer", so normalize to the stored key first.
-            if (req.body.user_id === undefined || req.body.user_id === null || req.body.user_id === '') {
+            const userId = req.body.user_id;
+            if (!userId) {
                 res.status(400).send('Missing user_id');
                 return;
             }
-            const rawUserId = String(req.body.user_id);
-            const candidateIds = rawUserId.endsWith('-pipedrive') ? [rawUserId] : [rawUserId, `${rawUserId}-pipedrive`];
 
             // Find the user to get refresh token for revocation
-            let user = null;
-            for (const candidateId of candidateIds) {
-                user = await UserModel.findByPk(candidateId);
-                if (user) {
-                    break;
-                }
-            }
+            const user = await UserModel.findByPk(userId);
             if (user) {
                 const platformModule = /** @type {any} */ (require(`./connectors/pipedrive`));
                 await platformModule.unAuthorize({ user });
+                await UserModel.destroy({
+                    where: {
+                        id: userId,
+                        platform: 'pipedrive'
+                    }
+                });
             }
-            res.status(200).send('User disconnected');
+            res.status(200).send('User deleted');
         } else {
             res.status(401).send('Unauthorized');
         }
     }
     catch (e) {
-        sendInternalServerError(res, e, 'Error removing Pipedrive redirect');
+        logger.error('Error removing pipedrive redirect', { stack: e.stack });
+        res.status(500).send(e);
     }
 });
 
 app.get('/plugin/licenseStatus/:pluginId', async function (req, res) {
     try {
         const jwtToken = req.query.jwtToken;
-        const decodedToken = jwt.decodeJwt(jwtToken);
-        if (!decodedToken?.id) {
-            res.status(401).send('Invalid or expired token');
-            return;
-        }
-        const { id: userId, platform } = decodedToken;
+        const { id: userId, platform } = jwt.decodeJwt(jwtToken);
         const user = await UserModel.findByPk(userId);
         if (!user) {
             res.status(400).send('User not found');
@@ -364,6 +355,20 @@ app.get('/plugin/licenseStatus/:pluginId', async function (req, res) {
         }
         const pluginId = req.params.pluginId;
         switch (pluginId) {
+            case 'googleDrive':
+                const { isSuccessful } = await googleDrivePlugin.checkAuth({ userId });
+                const errorMessage = [
+                    'License is invalid'
+                ]
+                if (!isSuccessful) {
+                    errorMessage.push('Google Drive user is not authorized')
+                }
+                res.status(200).send({
+                    licenseStatus: false,
+                    errorMessage: errorMessage.join(' AND '),
+                    licenseStatusDescription: 'Invalid. Please go [here](https://www.google.com)'
+                });
+                break;
             case 'allCap':
                 res.status(200).send({
                     licenseStatus: true,
@@ -376,19 +381,15 @@ app.get('/plugin/licenseStatus/:pluginId', async function (req, res) {
         }
     }
     catch (e) {
-        sendInternalServerError(res, e, 'Error getting plugin license status');
+        logger.error('Error getting plugin license status', { stack: e.stack });
+        res.status(500).send(e);
     }
 });
 
 app.post('/plugin/:pluginId', async function (req, res) {
     try {
         const jwtToken = req.query.jwtToken;
-        const decodedToken = jwt.decodeJwt(jwtToken);
-        if (!decodedToken?.id) {
-            res.status(401).send('Invalid or expired token');
-            return;
-        }
-        const { id: userId, platform } = decodedToken;
+        const { id: userId, platform } = jwt.decodeJwt(jwtToken);
         const user = await UserModel.findByPk(userId);
         if (!user) {
             res.status(400).send('User not found');
@@ -396,6 +397,9 @@ app.post('/plugin/:pluginId', async function (req, res) {
         }
         let result;
         switch (req.params.pluginId) {
+            case 'googleDrive':
+                result = googleDrivePlugin.uploadToGoogleDrive({ user, data: req.body.data });
+                break;
             case 'all_cap':
                 result = allCapPlugin.allCap({ user, data: req.body.data });
                 break;
@@ -404,7 +408,7 @@ app.post('/plugin/:pluginId', async function (req, res) {
                 return;
         }
 
-        res.status(200).json(result);
+        res.status(200).send(result);
     }
     catch (e) {
         console.log(e.stack);
@@ -412,97 +416,93 @@ app.post('/plugin/:pluginId', async function (req, res) {
     }
 });
 
-// Support console routes. Every /support/* route must go through requireSupportUser.
-app.get('/support/session', supportAuth.requireSupportUser, function (req, res) {
-    res.status(200).json(req.supportUser);
-});
-
-/**
- * @param {any} res
- * @param {unknown} error
- * @param {string} message
- */
-function sendSupportCrmError(res, error, message) {
-    if (error instanceof supportCrm.SupportCrmError) {
-        return res.status(/** @type {any} */(error).status).json({ error: /** @type {any} */ (error).message });
-    }
-    return sendInternalServerError(res, error, message);
-}
-
-app.get('/support/crm/:platform/integrations', supportAuth.requireSupportUser, async function (req, res) {
+app.get('/googleDrive/oauthUrl', async function (req, res) {
     try {
-        res.status(200).json(await supportCrm.listIntegrations(req.params.platform));
+        const jwtToken = req.query.jwtToken;
+        if (!jwtToken) {
+            res.status(400).send('JWT token is required');
+            return;
+        }
+        const result = await googleDrivePlugin.getOAuthUrl({ jwtToken, pluginId: req.query.pluginId });
+        res.status(200).send(result);
     }
     catch (e) {
-        sendSupportCrmError(res, e, 'Error listing Support console CRM integrations');
+        console.log(e.stack);
+        res.status(400).send();
     }
 });
 
-app.get('/support/crm/:platform/integrations/:id/users', supportAuth.requireSupportUser, async function (req, res) {
+app.get('/googleDrive/oauthCallback', async function (req, res) {
     try {
-        res.status(200).json(await supportCrm.listUsers(req.params.platform, req.params.id));
+        const state = req.query.callbackUri.split('state=')[1];
+        // add params back to callbackUri
+        const callbackUri = `${req.query.callbackUri}&code=${req.query.code}&scope=${req.query.scope}`;
+        const stateJson = JSON.parse(decodeURIComponent(state));
+        const jwtToken = stateJson.jwtToken;
+        const pluginId = stateJson.pluginId;
+        const { id: userId, platform } = jwt.decodeJwt(jwtToken);
+        const user = await UserModel.findByPk(userId);
+        if (!user) {
+            res.status(400).send('User not found');
+            return;
+        }
+        await googleDrivePlugin.onOAuthCallback({ user, callbackUri });
+        res.status(200).send({ pluginId });
     }
     catch (e) {
-        sendSupportCrmError(res, e, 'Error listing Support console CRM integration users');
+        console.log(e.stack);
+        res.status(400).send();
     }
 });
 
-app.post('/support/crm/:platform/integrations/:id/remove',supportAuth.requireSupportUser, async function (req, res) {
+app.get('/googleDrive/checkAuth', async function (req, res) {
     try {
-        res.status(200).json(await supportCrm.removeIntegration({
-            platform: req.params.platform,
-            integrationId: req.params.id,
-            supportUser: req.supportUser,
-            services: req.body?.services,
-            confirmAllowlisted: req.body?.confirmAllowlisted === true,
-        }));
+        const jwtToken = req.query.jwtToken;
+        if (!jwtToken) {
+            res.status(400).send('JWT token is required');
+            return;
+        }
+        const { id: userId, platform } = jwt.decodeJwt(jwtToken);
+        const result = await googleDrivePlugin.checkAuth({ userId });
+        res.status(200).send(result);
     }
     catch (e) {
-        sendSupportCrmError(res, e, 'Error removing Support console CRM integration');
+        console.log(e.stack);
+        res.status(400).send();
     }
 });
 
-app.get('/support/crm/:platform/history', supportAuth.requireSupportUser, async function (req, res) {
+app.post('/googleDrive/logout', async function (req, res) {
     try {
-        res.status(200).json(await supportCrm.getHistory(req.params.platform));
+        const jwtToken = req.body.jwtToken;
+        if (!jwtToken) {
+            res.status(400).send('JWT token is required');
+            return;
+        }
+        const { id: userId, platform } = jwt.decodeJwt(jwtToken);
+        const result = await googleDrivePlugin.logout({ userId });
+        res.status(200).send(result);
     }
     catch (e) {
-        sendSupportCrmError(res, e, 'Error reading Support console CRM history');
+        console.log(e.stack);
+        res.status(400).send();
     }
 });
 
-app.get('/support/crm/:platform/allowlist', supportAuth.requireSupportUser, async function (req, res) {
-    try {
-        res.status(200).json(await supportCrm.listAllowlist(req.params.platform));
-    }
-    catch (e) {
-        sendSupportCrmError(res, e, 'Error reading Support console CRM allowlist');
-    }
-});
+// // Internal-only: manually trigger Bullhorn monthly report w/ Salesforce data
+// app.get('/internal/bullhorn/monthly-salesforce-report', async function (req, res) {
+//     try {
 
-app.put('/support/crm/:platform/allowlist/:id', supportAuth.requireSupportUser, async function (req, res) {
-    try {
-        res.status(200).json(await supportCrm.upsertAllowlistEntry({
-            platform: req.params.platform,
-            integrationId: req.params.id,
-            note: req.body?.note,
-            supportUser: req.supportUser,
-        }));
-    }
-    catch (e) {
-        sendSupportCrmError(res, e, 'Error updating Support console CRM allowlist');
-    }
-});
-
-app.delete('/support/crm/:platform/allowlist/:id', supportAuth.requireSupportUser, async function (req, res) {
-    try {
-        await supportCrm.deleteAllowlistEntry({ platform: req.params.platform, integrationId: req.params.id, supportUser: req.supportUser });
-        res.status(204).send();
-    }
-    catch (e) {
-        sendSupportCrmError(res, e, 'Error removing Support console CRM allowlist entry');
-    }
-});
+//         //await bullhorn.generateMontlyCsvReportWithSalesforceData();
+//         await bullhornReport.sendMonthlyCsvReportByEmailWithSalesforceData();
+//         console.log({message:'Bullhorn Salesforce monthly report generated successfully'});
+//         res.status(200).send({ ok: true });
+//     }
+//     catch (e) {
+//         logger.error('Failed to generate Bullhorn Salesforce monthly report', { stack: e.stack });
+//         res.status(500).send({ ok: false, error: e && e.message ? e.message : 'Unknown error' });
+//     }
+// });
 
 exports.getServer = function getServer() {
     return app;

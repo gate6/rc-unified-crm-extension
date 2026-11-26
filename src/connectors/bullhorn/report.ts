@@ -2,15 +2,10 @@
 
 const axios = /** @type {any} */ (require('axios'));
 const moment = /** @type {any} */ (require('moment'));
-const oauth = /** @type {any} */ (require('@app-connect/core/lib/oauth'));
-const logger = /** @type {any} */ (require('@app-connect/core/lib/logger'));
+const oauth = /** @type {any} */ (require('../../../packages/core/lib/oauth'));
+const logger = /** @type {any} */ (require('../../../packages/core/lib/logger'));
 const { getOauthInfo } = /** @type {any} */ (require('./index'));
 const { checkAndRefreshAccessToken } = /** @type {any} */ (require('./index'));
-const LOOKUP_STATUS = {
-    SUCCESS: 'success',
-    NOT_FOUND: 'Not Found',
-    TOKEN_INVALID: 'Token Invalid'
-};
 // ===================== Monthly CSV Report Helpers =====================
 async function fetchBullhornUserProfile({ user }) {
     try {
@@ -19,29 +14,16 @@ async function fetchBullhornUserProfile({ user }) {
         if (checkAndRefreshAccessToken) {
             currentUser = await checkAndRefreshAccessToken(oauthApp, currentUser, 20, true);
         }
-        if (!currentUser) {
-            return { email: '', name: '', lookupStatus: LOOKUP_STATUS.TOKEN_INVALID };
-        }
         const masterUserId = currentUser.id.replace('-bullhorn', '');
         const resp = await axios.get(
             `${currentUser.platformAdditionalInfo.restUrl}query/CorporateUser?fields=id,name,email&where=masterUserID=${masterUserId}`,
             { headers: { BhRestToken: currentUser.platformAdditionalInfo.bhRestToken } }
         );
         const data = resp?.data?.data?.[0] ?? {};
-        const hasProfile = Boolean(data.email || data.name);
-        return {
-            email: data.email || '',
-            name: data.name || '',
-            lookupStatus: hasProfile ? LOOKUP_STATUS.SUCCESS : LOOKUP_STATUS.NOT_FOUND
-        };
+        return { email: data.email || '', name: data.name || '' };
     } catch (error) {
         logger.error('Error fetching Bullhorn user profile', { stack: error.stack });
-        const statusCode = error?.response?.status ?? error?.status;
-        return {
-            email: '',
-            name: '',
-            lookupStatus: statusCode === 401 ? LOOKUP_STATUS.TOKEN_INVALID : LOOKUP_STATUS.NOT_FOUND
-        };
+        return { email: '', name: '' };
     }
 }
 
@@ -57,7 +39,7 @@ function toCsv(rows) {
 }
 
 async function generateMonthlyCsvReport() {
-    const { UserModel } = require('@app-connect/core/models/userModel');
+    const { UserModel } = require('../../../packages/core/models/userModel');
     const { Op } = require('sequelize');
     const users = await UserModel.findAll({
         where: {
@@ -84,7 +66,10 @@ async function generateMonthlyCsvReport() {
     const batchConcurrency = 10;
     const batchDelayMs = 100;
     const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
-    logger.info('Generating Bullhorn monthly CSV report for', { Length: boundedUsers.length });
+    logger.info({
+        message: 'Generating Bullhorn monthly CSV report for', Length: boundedUsers.length
+    }
+    );
     for (let startIndex = 0; startIndex < boundedUsers.length; startIndex += batchConcurrency) {
         const currentBatch = boundedUsers.slice(startIndex, startIndex + batchConcurrency);
         const batchResults = await Promise.allSettled(
@@ -92,7 +77,8 @@ async function generateMonthlyCsvReport() {
                 try {
                     const profile = await fetchBullhornUserProfile({ user: currentUser });
                     if (!profile?.email && !profile?.name) {
-                        logger.info('Skipping user because email and name are not found', {
+                        logger.info({
+                            message: 'Skipping user because email and name are not found',
                             userId: currentUser.id
                         });
                         return null;
@@ -214,14 +200,11 @@ async function fetchMonthlySalesforceReportRows(){
     // Map email -> Bullhorn master user id(s) (strip `-bullhorn`)
     // Note: one email may map to multiple Bullhorn users.
     const bullhornMasterUserIdsByEmail = new Map();
-    // Map RingCentral account id -> Bullhorn lookup status. Successful lookups take
-    // precedence when more than one Bullhorn user belongs to the same RC account.
-    const bullhornLookupStatusByRcAccountId = new Map();
 
     // Bullhorn user id looks like `${masterUserId}-bullhorn`. Strip suffix and fetch email from Bullhorn.
     // (Requested: use id to fetch emailId/email from Bullhorn)
     let bullhornEmailList = [];
-    const { UserModel } = require('@app-connect/core/models/userModel');
+    const { UserModel } = require('../../../packages/core/models/userModel');
     const { Op } = require('sequelize');
     users.push(...(await UserModel.findAll({
         where: {
@@ -262,17 +245,6 @@ async function fetchMonthlySalesforceReportRows(){
                     continue;
                 }
                 const email = r?.value?.profile?.email;
-                const rcAccountId = r?.value?.currentUser?.rcAccountId
-                    ? String(r.value.currentUser.rcAccountId).trim()
-                    : '';
-                const lookupStatus = r?.value?.profile?.lookupStatus ||
-                    (email || r?.value?.profile?.name ? LOOKUP_STATUS.SUCCESS : LOOKUP_STATUS.NOT_FOUND);
-                if (rcAccountId) {
-                    const existingStatus = bullhornLookupStatusByRcAccountId.get(rcAccountId);
-                    if (!existingStatus || lookupStatus === LOOKUP_STATUS.SUCCESS) {
-                        bullhornLookupStatusByRcAccountId.set(rcAccountId, lookupStatus);
-                    }
-                }
                 if (email && typeof email === 'string') {
                     const normalized = email.trim().toLowerCase();
                     if (normalized) {
@@ -289,7 +261,7 @@ async function fetchMonthlySalesforceReportRows(){
             if (batchDelayMs) await delay(batchDelayMs);
         }
         bullhornEmailList = Array.from(emailSet.values());
-        logger.info('Bullhorn emails fetched for Salesforce report', { count: emailSet.size });
+        logger.info({ message: 'Bullhorn emails fetched for Salesforce report', count: emailSet.size });
     } catch (error) {
         logger.error('Failed to fetch Bullhorn emails for Salesforce report', { stack: error.stack });
     }
@@ -352,35 +324,6 @@ async function fetchMonthlySalesforceReportRows(){
         )
     ];
 
-    // One row per unresolved Bullhorn user, so users sharing an RC account stay separate.
-    // `user.id` already carries the master user id (`${masterUserId}-bullhorn`), which lets
-    // unresolved rows report it without a successful Bullhorn or Salesforce lookup.
-    const buildFailedLookupRows = (successfulMasterUserKeys = new Set()) => {
-        const seenUserRows = new Set();
-        const failedRows = [];
-        for (const currentUser of filteredUsers) {
-            const rcAccountId = currentUser?.rcAccountId ? String(currentUser.rcAccountId).trim() : '';
-            const masterUserId = String(currentUser?.id || '').replace(/-bullhorn$/, '');
-            const rowKey = `${masterUserId}|${rcAccountId}`;
-            if (!rcAccountId || successfulMasterUserKeys.has(rowKey)) {
-                continue;
-            }
-            if (seenUserRows.has(rowKey)) {
-                continue;
-            }
-            seenUserRows.add(rowKey);
-            const bullhornStatus = bullhornLookupStatusByRcAccountId.get(rcAccountId);
-            failedRows.push({
-                'Bullhorn Master User ID': masterUserId,
-                'RC Account ID': rcAccountId,
-                'Look Up Status': bullhornStatus === LOOKUP_STATUS.TOKEN_INVALID
-                    ? LOOKUP_STATUS.TOKEN_INVALID
-                    : LOOKUP_STATUS.NOT_FOUND
-            });
-        }
-        return failedRows;
-    };
-
 
     if (!filteredUserRcAccountIdList.length) {
         logger.warn('No rcAccountId values found for Bullhorn users; skipping Salesforce query');
@@ -413,7 +356,7 @@ async function fetchMonthlySalesforceReportRows(){
     } catch (error) {
         logger.error('Failed to fetch Salesforce Account data:', { stack: error.stack, error });
         //  await sendErrorReportEmail(error, 'fetchMonthlySalesforceReportRows/salesforce-query');
-        return buildFailedLookupRows();
+        return [];
     }
     
 
@@ -444,7 +387,7 @@ accounts.forEach(acc => {
 console.log({m:'acc18List are',Length: acc18List.length});
 if(acc18List.length === 0) {
     logger.warn('No accounts found for Bullhorn users; skipping Salesforce query');
-    return buildFailedLookupRows();
+    return [];
 }
 // Query contacts for these accounts (chunked to avoid 414 URI Too Long)
 const CONTACT_ACCOUNT_CHUNK_SIZE = 700;
@@ -480,52 +423,38 @@ try {
 } catch (error) {
     logger.error('Failed to fetch Salesforce Contact data:',{Stack:error.stack});
     // await sendErrorReportEmail(error, 'fetchMonthlySalesforceReportRows/contacts-query');
-    return buildFailedLookupRows();
+    return [];
 }
 
 // Prepare the final list of objects as requested
 const results = [];
-const successfulMasterUserKeys = new Set();
 
-logger.info('Salesforce contacts fetched', { count: contacts.length });
+logger.info({ message: 'Salesforce contacts fetched', count: contacts.length });
 
 // Merge fields for each contact, and supplement with RC_Cancel_Date__c and RC_User_ID__c from account
 contacts.forEach(contact => {
     const account = accountIdMap[contact.AccountId] || {};
-    const rcAccountId = account.RC_User_ID__c ? String(account.RC_User_ID__c).trim() : '';
-    if (bullhornLookupStatusByRcAccountId.get(rcAccountId) !== LOOKUP_STATUS.SUCCESS) {
-        return;
-    }
-    const contactEmail = String(contact.Email || '').trim().toLowerCase();
-    const masterUserIdSet = contactEmail ? bullhornMasterUserIdsByEmail.get(contactEmail) : null;
-    // One row per Bullhorn user, so users sharing a contact each get their own line.
-    const masterUserIds = masterUserIdSet && masterUserIdSet.size
-        ? Array.from(masterUserIdSet.values())
-        : [''];
-    for (const masterUserId of masterUserIds) {
-        if (masterUserId && rcAccountId) {
-            successfulMasterUserKeys.add(`${masterUserId}|${rcAccountId}`);
-        }
-        results.push({
-            'Bullhorn Master User ID': masterUserId,
-            'First Name': contact.FirstName,
-            'Last Name': contact.LastName,
-            'Email': contact.Email,
-            'Company': contact.Company__c,
-            'Partner Account Owner': account.CSM_Name__c,
-            'Partner Account ID': contact.AccountId,
-            'Product': "RingCentral App Connect",
-            'Seats': contact.Account_Number_of_DLs__c,
-            'Opp Status': contact.Account_Status__c,
-            'Cancel Date': account.RC_Cancel_Date__c,
-            'RC Account ID': rcAccountId,
-            'Look Up Status': LOOKUP_STATUS.SUCCESS,
-        });
-    }
+    results.push({
+        'Bullhorn Master User ID': (() => {
+            const email = String(contact.Email || '').trim().toLowerCase();
+            if (!email) return '';
+            const set = bullhornMasterUserIdsByEmail.get(email);
+            if (!set || !set.size) return '';
+            return Array.from(set.values()).join(',');
+        })(),
+        'First Name': contact.FirstName,
+        'Last Name': contact.LastName,
+        'Email': contact.Email,
+        'Company': contact.Company__c,
+        'Partner Account Owner': account.CSM_Name__c,
+        'Partner Account ID': contact.AccountId,
+        'Product': "RingCentral App Connect",
+        'Seats': contact.Account_Number_of_DLs__c,
+        'Opp Status': contact.Account_Status__c,
+        'Cancel Date': account.RC_Cancel_Date__c,
+        'RC Account ID': account.RC_User_ID__c,
+    });
 });
-
-// Keep successful report rows first and append unresolved RC account IDs last.
-results.push(...buildFailedLookupRows(successfulMasterUserKeys));
 
 console.log({message:"CUmulative data", Length:results.length});
 
@@ -557,7 +486,6 @@ async function generateMonthlyCsvReportWithSalesforceData() {
         'Opp Status',
         'Cancel Date',
         'RC Account ID',
-        'Look Up Status',
     ];
 
     const rows = [header];

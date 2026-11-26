@@ -78,7 +78,6 @@ describe('app connector TypeScript modules', () => {
         const pipedrive = require('../../src/connectors/pipedrive/index.ts');
 
         expect(Object.keys(pipedrive).sort()).toEqual([
-            'accountData',
             'createCallLog',
             'createContact',
             'createMessageLog',
@@ -111,7 +110,6 @@ describe('app connector TypeScript modules', () => {
             'getBasicAuth',
             'getCallLog',
             'getLogFormatType',
-            'getManagedAuthOptions',
             'getOauthInfo',
             'getUserInfo',
             'getUserList',
@@ -119,8 +117,7 @@ describe('app connector TypeScript modules', () => {
             'refreshUserInfo',
             'unAuthorize',
             'updateCallLog',
-            'updateMessageLog',
-            'upsertCallDisposition'
+            'updateMessageLog'
         ]);
     });
 
@@ -142,9 +139,7 @@ describe('app connector TypeScript modules', () => {
             'unAuthorize',
             'updateCallLog',
             'updateMessageLog',
-            'upsertCallDisposition',
-            'validateApiKeyLogin',
-            'validateApiKeyUserSave'
+            'upsertCallDisposition'
         ]);
     });
 
@@ -170,9 +165,6 @@ describe('app connector TypeScript modules', () => {
 
     test('clio index.ts exposes the source connector API', () => {
         const clio = require('../../src/connectors/clio/index.ts');
-
-        // Keep the contact widget unavailable until Clio explicitly enables it.
-        expect(clio).not.toHaveProperty('getContactWidget');
 
         expect(Object.keys(clio).sort()).toEqual([
             'cancelAppointment',
@@ -231,7 +223,6 @@ describe('app connector TypeScript modules', () => {
         const bullhorn = require('../../src/connectors/bullhorn/index.ts');
 
         expect(Object.keys(bullhorn).sort()).toEqual([
-            'accountData',
             'authValidation',
             'cancelAppointment',
             'checkAndRefreshAccessToken',

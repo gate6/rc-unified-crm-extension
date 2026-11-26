@@ -4,13 +4,12 @@
 const axios = /** @type {any} */ (require('axios'));
 const moment = /** @type {any} */ (require('moment'));
 const { parsePhoneNumber } = /** @type {any} */ (require('awesome-phonenumber'));
-const jwt = /** @type {any} */ (require('@app-connect/core/lib/jwt'));
-const { UserModel } = /** @type {any} */ (require('@app-connect/core/models/userModel'));
-const { AdminConfigModel } = /** @type {any} */ (require('@app-connect/core/models/adminConfigModel'));
-const { findMappedCrmUserIdBySubmission } = /** @type {any} */ (require('@app-connect/core/lib/userMapping'));
-const { LOG_DETAILS_FORMAT_TYPE } = /** @type {any} */ (require('@app-connect/core/lib/constants'));
-const logger = /** @type {any} */ (require('@app-connect/core/lib/logger'));
-const { handleDatabaseError } = /** @type {any} */ (require('@app-connect/core/lib/errorHandler'));
+const jwt = /** @type {any} */ (require('../../../packages/core/lib/jwt'));
+const { UserModel } = /** @type {any} */ (require('../../../packages/core/models/userModel'));
+const { AdminConfigModel } = /** @type {any} */ (require('../../../packages/core/models/adminConfigModel'));
+const { LOG_DETAILS_FORMAT_TYPE } = /** @type {any} */ (require('../../../packages/core/lib/constants'));
+const logger = /** @type {any} */ (require('../../../packages/core/lib/logger'));
+const { handleDatabaseError } = /** @type {any} */ (require('../../../packages/core/lib/errorHandler'));
 function getAuthType() {
     return 'apiKey';
 }
@@ -25,19 +24,6 @@ function getBasicAuth({ apiKey }) {
 
 function getAuthHeader({ userKey }) {
     return Buffer.from(`${process.env.REDTAIL_API_KEY}:${userKey}`).toString('base64');
-}
-
-const REDTAIL_ACTIVITY_COMPLETION_MODE = {
-    MANUAL: 'manual',
-    AUTO_WHEN_ALL_DATA_AVAILABLE: 'autoWhenAllDataAvailable'
-};
-
-function shouldCompleteActivity({ user, activityCompletionReady, defaultCompletionReady = false }) {
-    const completionMode = user.userSettings?.redtailActivityCompletionMode?.value ?? REDTAIL_ACTIVITY_COMPLETION_MODE.AUTO_WHEN_ALL_DATA_AVAILABLE;
-    if (completionMode === REDTAIL_ACTIVITY_COMPLETION_MODE.MANUAL) {
-        return false;
-    }
-    return activityCompletionReady ?? defaultCompletionReady;
 }
 
 async function getUserInfo({ additionalInfo }) {
@@ -240,7 +226,7 @@ async function getUserList({ user }) {
     return userList;
 }
 
-async function createCallLog({ user, contactInfo, callLog, note, additionalSubmission, aiNote, transcript, composedLogDetails, hashedAccountId, activityCompletionReady }) {
+async function createCallLog({ user, contactInfo, callLog, note, additionalSubmission, aiNote, transcript, composedLogDetails, hashedAccountId }) {
     const overrideAuthHeader = getAuthHeader({ userKey: user.platformAdditionalInfo.userResponse.user_key });
 
     const subject = callLog.customSubject ?? `${callLog.direction} Call ${callLog.direction === 'Outbound' ? 'to' : 'from'} ${contactInfo.name}`;
@@ -265,7 +251,7 @@ async function createCallLog({ user, contactInfo, callLog, note, additionalSubmi
 
             if (!assigneeId) {
                 const adminConfig = await AdminConfigModel.findByPk(hashedAccountId);
-                assigneeId = findMappedCrmUserIdBySubmission(adminConfig?.userMappings, additionalSubmission);
+                assigneeId = adminConfig.userMappings?.find(mapping => typeof (mapping.rcExtensionId) === 'string' ? mapping.rcExtensionId == additionalSubmission.adminAssignedUserRcId : mapping.rcExtensionId.includes(additionalSubmission.adminAssignedUserRcId))?.crmUserId;
             }
         }
     }
@@ -312,23 +298,19 @@ async function createCallLog({ user, contactInfo, callLog, note, additionalSubmi
                 headers: { 'Authorization': overrideAuthHeader }
             });
     }
-    let logId = addLogRes.data.activity.id;
-    if (shouldCompleteActivity({ user, activityCompletionReady, defaultCompletionReady: true })) {
-        const completeLogRes = await axios.put(
-            `${process.env.REDTAIL_API_SERVER}/activities/${logId}`,
-            {
-                completed: true
-            },
-            {
-                headers: { 'Authorization': overrideAuthHeader }
-            });
-        logId = completeLogRes.data.activity.id;
-    }
+    const completeLogRes = await axios.put(
+        `${process.env.REDTAIL_API_SERVER}/activities/${addLogRes.data.activity.id}`,
+        {
+            completed: true
+        },
+        {
+            headers: { 'Authorization': overrideAuthHeader }
+        });
 
     await updateCategoryToUserSetting({ user, authHeader: overrideAuthHeader });
 
     return {
-        logId,
+        logId: completeLogRes.data.activity.id,
         returnMessage: {
             message: 'Call logged',
             messageType: 'success',
@@ -338,7 +320,7 @@ async function createCallLog({ user, contactInfo, callLog, note, additionalSubmi
     };
 }
 
-async function updateCallLog({ user, existingCallLog, subject, startTime, duration, additionalSubmission, composedLogDetails, hashedAccountId, activityCompletionReady }) {
+async function updateCallLog({ user, existingCallLog, subject, startTime, duration, additionalSubmission, composedLogDetails, hashedAccountId }) {
     const overrideAuthHeader = getAuthHeader({ userKey: user.platformAdditionalInfo.userResponse.user_key });
     const existingRedtailLogId = existingCallLog.thirdPartyLogId;
 
@@ -358,7 +340,7 @@ async function updateCallLog({ user, existingCallLog, subject, startTime, durati
 
             if (!assigneeId) {
                 const adminConfig = await AdminConfigModel.findByPk(hashedAccountId);
-                assigneeId = findMappedCrmUserIdBySubmission(adminConfig?.userMappings, additionalSubmission);
+                assigneeId = adminConfig.userMappings?.find(mapping => typeof (mapping.rcExtensionId) === 'string' ? mapping.rcExtensionId == additionalSubmission.adminAssignedUserRcId : mapping.rcExtensionId.includes(additionalSubmission.adminAssignedUserRcId))?.crmUserId;
             }
         }
     }
@@ -381,9 +363,6 @@ async function updateCallLog({ user, existingCallLog, subject, startTime, durati
                 user_id: Number(assigneeId)
             }
         ];
-    }
-    if (shouldCompleteActivity({ user, activityCompletionReady })) {
-        putBody.completed = true;
     }
     await axios.put(
         `${process.env.REDTAIL_API_SERVER}/activities/${existingRedtailLogId}`,
@@ -539,7 +518,6 @@ async function updateMessageLog({ user, contactInfo, sharedSMSLogContent, existi
         {
             headers: { 'Authorization': overrideAuthHeader }
         });
-    return {};
 }
 
 async function getCallLog({ user, callLogId }) {
@@ -655,4 +633,4 @@ exports.unAuthorize = unAuthorize;
 exports.findContactWithName = findContactWithName;
 exports.getLogFormatType = getLogFormatType;
 
-export { };
+export {};

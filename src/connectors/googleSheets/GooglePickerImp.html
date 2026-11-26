@@ -28,10 +28,9 @@
     <script type="text/javascript">
         // Replace with your actual API key and OAuth token
         
-        const key = {key};
-        const ACCESS_TOKEN = {accessToken};
-        const project_id = {projectId};
-        const SERVER_URL = {serverUrl};
+        const key = '{key}';
+        const ACCESS_TOKEN = '{accessToken}';
+        const project_id = '{projectId}';
 
         let pickerApiLoaded = false;
 
@@ -69,7 +68,7 @@
        async function pickerCallback(data) {    
             if (data.action === google.picker.Action.PICKED) {
                 const field = data.docs[0].id;
-                await axios.post(SERVER_URL + '/googleSheets/selectedSheet', {
+                await axios.post('{serverUrl}/googleSheets/selectedSheet', {
                     accessToken: ACCESS_TOKEN,
                     sheetData: data.docs[0]
                 });
