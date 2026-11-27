@@ -530,7 +530,23 @@ function generateFormatsFromE164(e164Number) {
             `(${d.slice(0, 3)})${d.slice(3, 6)}-${d.slice(6)}`,       // (800)353-4676
         ];
     }
-    return [e164Number, digits];
+    // Other countries: also try the number the way it is usually written, e.g. for a UK number
+    // "+44 1664 822797" (international) and "01664 822797" (national, with the trunk 0).
+    const variants = [e164Number, digits];
+    try {
+        const raw = String(e164Number || '').trim();
+        const parsed = parsePhoneNumber(raw.startsWith('+') ? raw : `+${digits}`);
+        if (parsed?.valid) {
+            for (const variant of [parsed.number?.international, parsed.number?.national]) {
+                if (variant && !variants.includes(variant)) {
+                    variants.push(variant);
+                }
+            }
+        }
+    } catch (err) {
+        // keep the basic variants
+    }
+    return variants;
 }
 
 // User-configured "Phone number format alternatives" comma-separated formats
@@ -584,6 +600,28 @@ function isSamePhone(candidate, target) {
     const digitPattern = b.split('').join('\\D*');
     const flexibleRegex = new RegExp(digitPattern);
     return flexibleRegex.test(String(candidate || ''));
+}
+
+// The national part of the dialled number ("1664822797" for +441664822797), or '' when unknown.
+function nationalDigits(phoneNumber) {
+    try {
+        const raw = String(phoneNumber || '').replace(/^\s/, '+').trim();
+        const parsed = parsePhoneNumber(raw.startsWith('+') ? raw : `+${toDigits(raw)}`);
+        return parsed?.valid ? String(parsed.number?.significant || '') : '';
+    } catch (err) {
+        return '';
+    }
+}
+
+// Same number as the dialled one, whatever separators it was saved with. Besides the plain
+// digits comparison this accepts a number saved in national form ("01664 822 797") or with
+// "(0)" ("+44 (0)1664 822797"): its digits end with the national part of the dialled number.
+function isSameDialledNumber(candidate, rcDigits, rcNational) {
+    if (isSamePhone(candidate, rcDigits)) {
+        return true;
+    }
+    const candidateDigits = toDigits(candidate);
+    return !!rcNational && rcNational.length >= 7 && !!candidateDigits && candidateDigits.endsWith(rcNational);
 }
 
 function buildFallbackTokens(digits) {
@@ -675,6 +713,7 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
     const contactTable = (companyData?.contactTable?.trim().toLowerCase() == 'user' || isExtensionBool) ? 'table/sys_user' : 'contact';
 
     const rcDigits = toDigits(phoneNumber);
+    const rcNational = nationalDigits(phoneNumber);
     const addMatchedContact = (result) => {
         const contactId = (result?.sys_id || '').toString().trim();
         if (!contactId || matchedContactIds.has(contactId)) {
@@ -698,7 +737,7 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
 
     for (var numberToQuery of numberToQueryArray) {
         const personInfo = await serviceNowApiClient.get(
-            `https://${hostname}/api/now/${contactTable}?sysparm_query=phoneLIKE${numberToQuery}^ORmobile_phoneLIKE${numberToQuery}`,
+            `https://${hostname}/api/now/${contactTable}?sysparm_query=phoneLIKE${encodeURIComponent(numberToQuery)}^ORmobile_phoneLIKE${encodeURIComponent(numberToQuery)}`,
             {
                 headers: { 'Authorization': authHeader }, _operation: 'findContact'
             });
@@ -723,7 +762,29 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
             );
 
             for (const result of (fallbackRes.data?.result || [])) {
-                if (isSamePhone(result?.phone, rcDigits) || isSamePhone(result?.mobile_phone, rcDigits)) {
+                if (isSameDialledNumber(result?.phone, rcDigits, rcNational) || isSameDialledNumber(result?.mobile_phone, rcDigits, rcNational)) {
+                    addMatchedContact(result);
+                }
+            }
+        }
+
+        // Numbers saved with spaces or other separators ("+44 1664 822 797", "01664 822797") do
+        // not contain the dialled digits in one piece, so the searches above miss them. Search on
+        // the last few digits, which separators rarely split, and compare the digits of each hit.
+        for (const size of [4, 3, 2]) {
+            if (matchedContactInfo.length > 0 || rcDigits.length < size + 4) {
+                break;
+            }
+            const tail = rcDigits.slice(-size);
+            const suffixRes = await serviceNowApiClient.get(
+                `https://${hostname}/api/now/${contactTable}?sysparm_query=${encodeURIComponent(`phoneENDSWITH${tail}^ORmobile_phoneENDSWITH${tail}`)}&sysparm_fields=sys_id,user_name,name,phone,mobile_phone&sysparm_limit=1000`,
+                { headers: { 'Authorization': authHeader }, _operation: 'findContact' }
+            );
+            // Only full numbers count here: a short value such as "60" or "1860" ends like the
+            // dialled number but is not the same number.
+            const isFullMatch = (candidate) => toDigits(candidate).length >= 7 && isSameDialledNumber(candidate, rcDigits, rcNational);
+            for (const result of (suffixRes.data?.result || [])) {
+                if (isFullMatch(result?.phone) || isFullMatch(result?.mobile_phone)) {
                     addMatchedContact(result);
                 }
             }
@@ -738,7 +799,7 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
             );
 
             for (const result of (broadRes.data?.result || [])) {
-                if (isSamePhone(result?.phone, rcDigits) || isSamePhone(result?.mobile_phone, rcDigits)) {
+                if (isSameDialledNumber(result?.phone, rcDigits, rcNational) || isSameDialledNumber(result?.mobile_phone, rcDigits, rcNational)) {
                     addMatchedContact(result);
                 }
             }
@@ -765,7 +826,10 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
     //-----------------------------------------------------
     //---CHECK.3: In console, if contact info is printed---
     //-----------------------------------------------------
-    apiLog.logSuccess('ServiceNow', 'findContact', { phoneNumber, matchedCount: matchedContactInfo.length, apiEndpoint: `https://${hostname}/api/now/${contactTable}` });
+    // Count only real contacts: the list always ends with the "Create new contact..." option, so
+    // counting the whole list logged matchedCount: 1 even when no contact was found.
+    const realMatchCount = matchedContactInfo.filter(contact => !contact.isNewContact).length;
+    apiLog.logSuccess('ServiceNow', 'findContact', { phoneNumber, matchedCount: realMatchCount, apiEndpoint: `https://${hostname}/api/now/${contactTable}` });
     return {
         successful: true,
         matchedContactInfo
@@ -1952,4 +2016,6 @@ exports.unAuthorize = unAuthorize;
 exports.upsertCallDisposition = upsertCallDisposition;
 exports.getLicenseStatus = getLicenseStatus
 exports.buildOverridingFormatNumbers = buildOverridingFormatNumbers;
+exports.generateFormatsFromE164 = generateFormatsFromE164;
+exports.isSameDialledNumber = isSameDialledNumber;
 export { };
