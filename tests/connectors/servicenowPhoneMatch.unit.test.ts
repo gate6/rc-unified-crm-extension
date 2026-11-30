@@ -123,13 +123,20 @@ describe('ServiceNow findContact - numbers saved in other formats', () => {
     expect(ids).toEqual(['paul']);
   });
 
-  test('a short saved value ("60") is never matched by the last-digits search in a large instance', async () => {
+  test('a short saved value ("860") is never matched by the last-digits search in a large instance', async () => {
     const filler = Array.from({ length: 1500 }, (_, i) => ({
       sys_id: `f${i}`, name: `Filler ${i}`, phone: `+44 1700 000 ${String(i).padStart(4, '0')}`, mobile_phone: ''
     }));
-    const short = { sys_id: 'short', name: 'Short Value', phone: '60', mobile_phone: '' };
+    const short = { sys_id: 'short', name: 'Short Value', phone: '860', mobile_phone: '' };
     const { ids } = await match('+16232011860', {}, [...filler, short]);
     expect(ids).toEqual([]);
+  });
+
+  test('an unknown caller searches on the last 4 and 3 digits only, never the last 2', async () => {
+    const { ids, queries } = await match('+441999000111');
+    expect(ids).toEqual([]);
+    const tails = queries.filter(q => q.startsWith('phoneENDSWITH')).map(q => /^phoneENDSWITH(\d+)/.exec(q)[1]);
+    expect(tails).toEqual(['0111', '111']);
   });
 
   test('a different number that only shares the last digits is never matched', async () => {
@@ -149,6 +156,14 @@ describe('ServiceNow findContact - numbers saved in other formats', () => {
     logSpy.mockClear();
     await match('+441664822797');
     expect(countLogged()).toEqual([1]);
+  });
+
+  test('the ServiceNow authorization header is never written to the logs', async () => {
+    const logSpy = jest.spyOn(console, 'log');
+    await match('+441664822797');
+    const logged = JSON.stringify(logSpy.mock.calls);
+    expect(logged).not.toContain('Bearer t');
+    expect(logSpy.mock.calls.some(call => call[0] === 'authHeader')).toBe(false);
   });
 
   test('no match still returns only the "Create new contact" option', async () => {

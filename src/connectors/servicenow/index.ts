@@ -654,7 +654,6 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
 
     apiLog.logStart('ServiceNow', 'findContact', { phoneNumber, isExtension });
 
-    console.log("authHeader", authHeader)
     let numberToQueryArray = [];
 
     const isRealExtension = isExtension === true || isExtension === 'true';
@@ -771,7 +770,9 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
         // Numbers saved with spaces or other separators ("+44 1664 822 797", "01664 822797") do
         // not contain the dialled digits in one piece, so the searches above miss them. Search on
         // the last few digits, which separators rarely split, and compare the digits of each hit.
-        for (const size of [4, 3, 2]) {
+        // No 2-digit step: it matches about 1 contact in 100, so on a large instance it hits the
+        // 1000-record limit anyway and only adds a slow request for callers that match nothing.
+        for (const size of [4, 3]) {
             if (matchedContactInfo.length > 0 || rcDigits.length < size + 4) {
                 break;
             }
