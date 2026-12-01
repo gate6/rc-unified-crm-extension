@@ -772,8 +772,15 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
         // the last few digits, which separators rarely split, and compare the digits of each hit.
         // No 2-digit step: it matches about 1 contact in 100, so on a large instance it hits the
         // 1000-record limit anyway and only adds a slow request for callers that match nothing.
-        for (const size of [4, 3]) {
-            if (matchedContactInfo.length > 0 || rcDigits.length < size + 4) {
+        // It runs even when the token search above found someone: another contact with the same
+        // number saved with spaces ("+44 1664 822 797") holds none of those tokens. It stops at
+        // the first step that finds a contact the earlier searches missed. If the token search
+        // already found someone, only the 3-digit step runs: the 4-digit step would find that same
+        // contact again, and everything ending in the last 4 digits also ends in the last 3.
+        let suffixFound = false;
+        const suffixSizes = matchedContactInfo.length > 0 ? [3] : [4, 3];
+        for (const size of suffixSizes) {
+            if (suffixFound || rcDigits.length < size + 4) {
                 break;
             }
             const tail = rcDigits.slice(-size);
@@ -786,7 +793,10 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
             const isFullMatch = (candidate) => toDigits(candidate).length >= 7 && isSameDialledNumber(candidate, rcDigits, rcNational);
             for (const result of (suffixRes.data?.result || [])) {
                 if (isFullMatch(result?.phone) || isFullMatch(result?.mobile_phone)) {
+                    const countBefore = matchedContactInfo.length;
                     addMatchedContact(result);
+                    // Only a contact the earlier searches missed counts as found here.
+                    suffixFound = suffixFound || matchedContactInfo.length > countBefore;
                 }
             }
         }
