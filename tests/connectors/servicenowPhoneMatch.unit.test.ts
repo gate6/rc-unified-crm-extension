@@ -192,6 +192,9 @@ describe('ServiceNow findContact - numbers saved in other formats', () => {
     const { ids, queries } = await match('+441664822797', {}, contacts);
     expect(ids.sort()).toEqual(['klipboard', 'nocase']);
     expect(queries.some(q => q.includes('ISNOTEMPTY'))).toBe(false);
+    // The token search already found Klipboard Test, so only the 3-digit step runs.
+    const tails = queries.filter(q => q.startsWith('phoneENDSWITH')).map(q => /^phoneENDSWITH(\d+)/.exec(q)[1]);
+    expect(tails).toEqual(['797']);
   });
 
   test('two contacts with the same number in standard formats are both returned', async () => {
@@ -210,7 +213,8 @@ describe('ServiceNow findContact - numbers saved in other formats', () => {
     expect(ids).toEqual(['us2']);
   });
 
-  // QA: the last-digits search runs only when nothing else was found, and stops at the first hit.
+  // QA: the last-digits search runs only when the exact-format search finds nobody, and stops at
+  // the first step that finds a new contact.
   test('the last-digits search stops once it finds the contact, so the broad scan never runs', async () => {
     // "+44 1664 822 797": the space splits the last 4 digits, so the 3-digit step finds it.
     const { ids, queries } = await match('+441664822797');
