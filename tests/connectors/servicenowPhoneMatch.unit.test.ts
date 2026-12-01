@@ -172,6 +172,61 @@ describe('ServiceNow findContact - numbers saved in other formats', () => {
     expect(res.matchedContactInfo.map(c => c.id)).toEqual(['createNewContact']);
   });
 
+  // QA (RCI-92): two contacts with the same number in different formats.
+  test('a plain and a spaced contact with the same number: only the plain one is returned, without the fallbacks', async () => {
+    const contacts = [
+      { sys_id: 'plain', name: 'Plain Saved', phone: '+16232011860', mobile_phone: '' },
+      { sys_id: 'spaced', name: 'Spaced Saved', phone: '+1 623 201 18 60', mobile_phone: '' }
+    ];
+    const { ids, queries } = await match('+16232011860', {}, contacts);
+    expect(ids).toEqual(['plain']);
+    expect(queries.some(q => q.includes('ENDSWITH') || q.includes('ISNOTEMPTY'))).toBe(false);
+  });
+
+  // RCI-93: one contact is found by the token search, the other only by the last-digits search.
+  test('"+44 (0)1664 822797" and "+44 1664 822 797" on two contacts: both are returned', async () => {
+    const contacts = [
+      { sys_id: 'klipboard', name: 'Klipboard Test', phone: '+44 (0)1664 822797', mobile_phone: '' },
+      { sys_id: 'nocase', name: 'QA No Case', phone: '+44 1664 822 797', mobile_phone: '' }
+    ];
+    const { ids, queries } = await match('+441664822797', {}, contacts);
+    expect(ids.sort()).toEqual(['klipboard', 'nocase']);
+    expect(queries.some(q => q.includes('ISNOTEMPTY'))).toBe(false);
+  });
+
+  test('two contacts with the same number in standard formats are both returned', async () => {
+    const contacts = [
+      { sys_id: 'plain', name: 'Plain Saved', phone: '+16232011860', mobile_phone: '' },
+      { sys_id: 'brackets', name: 'Bracket Saved', phone: '(623) 201-1860', mobile_phone: '' }
+    ];
+    const { ids } = await match('+16232011860', {}, contacts);
+    expect(ids.sort()).toEqual(['brackets', 'plain']);
+  });
+
+  // QA could not save these in the ServiceNow UI (it reformats them to "(623) 201-1816"),
+  // but they can still arrive through imports or the API.
+  test.each(['623-201-1816', '1 623 201 1816'])('a US number stored as "%s" is matched', async (saved) => {
+    const { ids } = await match('+16232011816', {}, [{ sys_id: 'us2', name: 'US Two', phone: saved, mobile_phone: '' }]);
+    expect(ids).toEqual(['us2']);
+  });
+
+  // QA: the last-digits search runs only when nothing else was found, and stops at the first hit.
+  test('the last-digits search stops once it finds the contact, so the broad scan never runs', async () => {
+    // "+44 1664 822 797": the space splits the last 4 digits, so the 3-digit step finds it.
+    const { ids, queries } = await match('+441664822797');
+    expect(ids).toEqual(['paul']);
+    const tails = queries.filter(q => q.startsWith('phoneENDSWITH')).map(q => /^phoneENDSWITH(\d+)/.exec(q)[1]);
+    expect(tails).toEqual(['2797', '797']);
+    expect(queries.some(q => q.includes('ISNOTEMPTY'))).toBe(false);
+  });
+
+  test('an extension (internal user) lookup never runs the fallback searches', async () => {
+    const { connector, queries } = loadServiceNow();
+    const res = await connector.findContact({ user: user(), authHeader: 'Bearer t', phoneNumber: '+441999000111', isExtension: 'true' });
+    expect(res.successful).toBe(true);
+    expect(queries.some(q => q.includes('ENDSWITH') || q.includes('ISNOTEMPTY'))).toBe(false);
+  });
+
   test('a format from the extension setting "Phone number format alternatives" matches on the first lookup ("+" is sent encoded)', async () => {
     const { ids, queries } = await match('+441664822797', {}, undefined, '+44 **** *** ***');
     expect(ids).toEqual(['paul']);
