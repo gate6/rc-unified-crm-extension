@@ -19,6 +19,8 @@ const pipedrive = require('./connectors/pipedrive');
 const redtail = require('./connectors/redtail');
 const servicenow = require('./connectors/servicenow');
 const serviceTitan = require('./connectors/servicetitan');
+// Appointments are on the gate6 test connectors only; production 'servicetitan' stays without them.
+const serviceTitanWithAppointments = require('./connectors/servicetitan/appointments').withAppointments(serviceTitan);
 const monday = require('./connectors/monday');
 const agencyzoom = require('./connectors/agencyzoom');
 // No explicit extension: resolves to extra.ts from source (ts-jest) and to extra.js from the
@@ -47,8 +49,8 @@ function reKeyManifest(manifest, originalKey, newKey) {
 }
 
 connectorRegistry.registerConnector('servicetitan', serviceTitan, require('./connectors/servicetitan/manifest.json'));
-connectorRegistry.registerConnector('gate6.servicetitan', serviceTitan, reKeyManifest(require('./connectors/servicetitan/manifest.json'), 'servicetitan', 'gate6.servicetitan'));
-connectorRegistry.registerConnector('gate6.servicetitan1', serviceTitan, reKeyManifest(require('./connectors/servicetitan/manifest.json'), 'servicetitan', 'gate6.servicetitan1'));
+connectorRegistry.registerConnector('gate6.servicetitan', serviceTitanWithAppointments, reKeyManifest(require('./connectors/servicetitan/manifest.json'), 'servicetitan', 'gate6.servicetitan'));
+connectorRegistry.registerConnector('gate6.servicetitan1', serviceTitanWithAppointments, reKeyManifest(require('./connectors/servicetitan/manifest.json'), 'servicetitan', 'gate6.servicetitan1'));
 connectorRegistry.registerConnector('servicenow', servicenow, require('./connectors/servicenow/manifest.json'));
 connectorRegistry.registerConnector('gate6.servicenow', servicenow, reKeyManifest(require('./connectors/servicenow/manifest.json'), 'servicenow', 'gate6.servicenow'));
 connectorRegistry.registerConnector('monday', monday, require('./connectors/monday/manifest.json'));
