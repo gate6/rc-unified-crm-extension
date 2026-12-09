@@ -1389,4 +1389,23 @@ exports.unAuthorize = unAuthorize;
 exports.findContactWithName = findContactWithName;
 exports.getRefreshedAuthToken = getRefreshedAuthToken;
 exports.getLicenseStatus = getLicenseStatus;
+// Internal helpers for appointments.ts (registered only on the gate6 test connectors). Not an
+// App Connect interface, so it doesn't change what the production connector reports.
+// Single-tenant: every call goes to the user's one tenant.
+function getAppointmentPlatformAdditionalInfo(user) {
+    return user?.dataValues?.platformAdditionalInfo || user?.platformAdditionalInfo || {};
+}
+exports.appointmentHelpers = {
+    getCrmBaseUrl,
+    getTenantIds: (user) => {
+        const tenant = getAppointmentPlatformAdditionalInfo(user).tenant;
+        return tenant ? [String(tenant)] : [];
+    },
+    getPlatformAdditionalInfo: getAppointmentPlatformAdditionalInfo,
+    getRefreshedAuthToken,
+    resolveTenantForCustomer: async ({ user }) => getAppointmentPlatformAdditionalInfo(user).tenant != null
+        ? String(getAppointmentPlatformAdditionalInfo(user).tenant)
+        : undefined,
+    validateLicenseOrFail
+};
 export { };
