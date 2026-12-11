@@ -55,7 +55,13 @@ function logSuccess(platformTag, operation, context = {}) {
   console.log(`[${platformTag}][${operation}] success`, { ...context, timestamp: new Date().toISOString() });
 }
 
+// An operation that ended without success but without throwing (e.g. a validation message).
+function logFailure(platformTag, operation, context = {}) {
+  console.warn(`[${platformTag}][${operation}] failed`, { ...context, timestamp: new Date().toISOString() });
+}
+
 exports.truncate = truncate;
+exports.logFailure = logFailure;
 exports.installErrorInterceptor = installErrorInterceptor;
 exports.logStart = logStart;
 exports.logSuccess = logSuccess;

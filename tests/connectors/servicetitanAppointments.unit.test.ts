@@ -118,6 +118,34 @@ describe('listAppointments', () => {
         expect(appointments.map(a => a.id)).toEqual([`${T2}_501`]);
     });
 
+    test("uses core's calendar-date range (startDate / endDate, end inclusive)", async () => {
+        const seen = [];
+        nock('https://jpm.test').get(`/jpm/v2/tenant/${T1}/appointments`).query(q => { seen.push(q); return true; })
+            .reply(200, { data: [], hasMore: false });
+        await createAppointmentInterfaces(makeHelpers()).listAppointments({ user, range: { startDate: '2026-12-01', endDate: '2026-12-07' } });
+        expect(seen[0]).toMatchObject({ startsOnOrAfter: '2026-12-01T00:00:00.000Z', startsBefore: '2026-12-08T00:00:00.000Z' });
+        expect(seen[0]).not.toHaveProperty('sort');
+    });
+
+    test("shows ServiceTitan's own 4xx instead of letting it become an authorization error", async () => {
+        nock('https://jpm.test').get(`/jpm/v2/tenant/${T1}/appointments`).query(true)
+            .reply(400, { title: 'ServiceTitan.Some.ModelValidationException: Sort field is invalid.' });
+        const res = await createAppointmentInterfaces(makeHelpers()).listAppointments({ user });
+        expect(res.successful).toBe(false);
+        expect(res.returnMessage.message).toBe('ServiceTitan could not list appointments (HTTP 400: Sort field is invalid).');
+    });
+
+    test('names the missing permission on a 403', async () => {
+        nock('https://jpm.test').get(`/jpm/v2/tenant/${T1}/appointments`).query(true).reply(403, {});
+        const res = await createAppointmentInterfaces(makeHelpers()).listAppointments({ user });
+        expect(res.returnMessage.message).toMatch(/HTTP 403.*Appointments \(read\)/);
+    });
+
+    test('a 401 still goes to core (reconnect message)', async () => {
+        nock('https://jpm.test').get(`/jpm/v2/tenant/${T1}/appointments`).query(true).reply(401, {});
+        await expect(createAppointmentInterfaces(makeHelpers()).listAppointments({ user })).rejects.toMatchObject({ response: { status: 401 } });
+    });
+
     test('returns the licence error without calling ServiceTitan', async () => {
         const licenseError = { successful: false, returnMessage: { message: 'No licence' } };
         const res = await createAppointmentInterfaces(makeHelpers({ licenseError })).listAppointments({ user });
@@ -128,14 +156,20 @@ describe('listAppointments', () => {
 describe('createAppointment', () => {
     test("adds the appointment to the customer's most recent open job", async () => {
         const helpers = makeHelpers();
-        nock('https://jpm.test').get(`/jpm/v2/tenant/${T1}/jobs`).query(q => q.customerId === '77')
-            .reply(200, {
-                data: [
-                    { id: 1, jobNumber: 'J1', customerId: 77, jobStatus: 'Completed', modifiedOn: '2026-12-09T00:00:00Z' },
-                    { id: 2, jobNumber: 'J2', customerId: 77, jobStatus: 'Scheduled', modifiedOn: '2026-12-01T00:00:00Z' },
-                    { id: 3, jobNumber: 'J3', customerId: 77, jobStatus: 'InProgress', modifiedOn: '2026-12-05T00:00:00Z' },
-                    { id: 4, jobNumber: 'OTHER', customerId: 88, jobStatus: 'Scheduled', modifiedOn: '2026-12-08T00:00:00Z' }
-                ]
+        const requestedStatuses = [];
+        const jobsByStatus = {
+            Scheduled: [
+                { id: 2, jobNumber: 'J2', customerId: 77, jobStatus: 'Scheduled', modifiedOn: '2026-12-01T00:00:00Z' },
+                // Another customer's job is never used, even if ServiceTitan returns it.
+                { id: 4, jobNumber: 'OTHER', customerId: 88, jobStatus: 'Scheduled', modifiedOn: '2026-12-08T00:00:00Z' }
+            ],
+            InProgress: [{ id: 3, jobNumber: 'J3', customerId: 77, jobStatus: 'InProgress', modifiedOn: '2026-12-05T00:00:00Z' }]
+        };
+        nock('https://jpm.test').get(`/jpm/v2/tenant/${T1}/jobs`).query(q => q.customerId === '77').times(4)
+            .reply(function (uri) {
+                const status = new URL(uri, 'https://jpm.test').searchParams.get('jobStatus');
+                requestedStatuses.push(status);
+                return [200, { data: jobsByStatus[status] || [] }];
             });
         let body;
         nock('https://jpm.test').post(`/jpm/v2/tenant/${T1}/appointments`, b => { body = b; return true; })
@@ -149,25 +183,79 @@ describe('createAppointment', () => {
 
         expect(body).toEqual({
             jobId: 3,
-            start: '2026-12-12T09:00:00.000Z',
-            end: '2026-12-12T09:30:00.000Z',
-            arrivalWindowStart: '2026-12-12T09:00:00.000Z',
-            arrivalWindowEnd: '2026-12-12T09:30:00.000Z',
+            start: '2026-12-12T09:00:00Z',
+            end: '2026-12-12T09:30:00Z',
             specialInstructions: 'Check filter'
         });
         expect(res.appointmentId).toBe(`${T1}_601`);
         expect(res.appointment).toMatchObject({ id: `${T1}_601`, durationMinutes: 30, participantName: 'Jane Doe' });
         expect(res.returnMessage.message).toContain('J3');
+        expect(requestedStatuses.sort()).toEqual(['Dispatched', 'Hold', 'InProgress', 'Scheduled']);
+    });
+
+    test('uses the first participant that has an open job', async () => {
+        nock('https://jpm.test').get(`/jpm/v2/tenant/${T1}/jobs`).query(q => q.customerId === '55').times(4)
+            .reply(200, { data: [] });
+        nock('https://jpm.test').get(`/jpm/v2/tenant/${T1}/jobs`).query(q => q.customerId === '77').times(4)
+            .reply(200, { data: [{ id: 9, jobNumber: 'J9', customerId: 77, jobStatus: 'Scheduled', modifiedOn: '2026-12-01T00:00:00Z' }] });
+        let body;
+        nock('https://jpm.test').post(`/jpm/v2/tenant/${T1}/appointments`, b => { body = b; return true; }).reply(200, appt({ id: 610, jobId: 9 }));
+        nock('https://jpm.test').get(`/crm/v2/tenant/${T1}/customers`).query(true).reply(200, { data: [{ id: 77, name: 'Jane Doe' }] });
+
+        const res = await createAppointmentInterfaces(makeHelpers()).createAppointment({
+            user, payload: { title: 'Visit', startTimeUtc: '2026-12-12T09:00:00Z', durationMinutes: 30, contacts: [{ id: '55' }, { id: '77' }, { id: '55' }] }
+        });
+        expect(body.jobId).toBe(9);
+        expect(res.appointmentId).toBe(`${T1}_610`);
+        expect(res.returnMessage.message).toContain('J9');
+    });
+
+    test('one failing status lookup does not hide the others', async () => {
+        nock('https://jpm.test').get(`/jpm/v2/tenant/${T1}/jobs`).query(q => q.jobStatus === 'Hold').reply(400, { title: 'bad status' });
+        nock('https://jpm.test').get(`/jpm/v2/tenant/${T1}/jobs`).query(q => q.jobStatus !== 'Hold').times(3)
+            .reply(200, { data: [{ id: 3, jobNumber: 'J3', customerId: 77, jobStatus: 'Scheduled', modifiedOn: '2026-12-01T00:00:00Z' }] });
+        nock('https://jpm.test').post(`/jpm/v2/tenant/${T1}/appointments`).reply(200, appt({ id: 620, jobId: 3 }));
+        nock('https://jpm.test').get(`/crm/v2/tenant/${T1}/customers`).query(true).reply(200, { data: [] });
+
+        const res = await createAppointmentInterfaces(makeHelpers()).createAppointment({
+            user, payload: { title: 'Visit', startTimeUtc: '2026-12-12T09:00:00Z', contacts: [77] }
+        });
+        expect(res.appointmentId).toBe(`${T1}_620`);
     });
 
     test('refuses with a clear message when the customer has no open job', async () => {
-        nock('https://jpm.test').get(`/jpm/v2/tenant/${T1}/jobs`).query(true)
-            .reply(200, { data: [{ id: 1, customerId: 77, jobStatus: 'Canceled', modifiedOn: '2026-12-09T00:00:00Z' }] });
+        nock('https://jpm.test').get(`/jpm/v2/tenant/${T1}/jobs`).query(true).times(4)
+            .reply(200, { data: [] });
         const res = await createAppointmentInterfaces(makeHelpers()).createAppointment({
             user, payload: { startTimeUtc: '2026-12-12T09:00:00Z', durationMinutes: 30, contacts: ['77'] }
         });
         expect(res.successful).toBe(false);
         expect(res.returnMessage.message).toMatch(/no open job/i);
+    });
+
+    test('says the jobs could not be read (not "no open job") when ServiceTitan refuses every lookup', async () => {
+        nock('https://jpm.test').get(`/jpm/v2/tenant/${T1}/jobs`).query(true).times(4)
+            .reply(403, { title: 'Forbidden' });
+        const res = await createAppointmentInterfaces(makeHelpers()).createAppointment({
+            user, payload: { startTimeUtc: '2026-12-12T09:00:00Z', durationMinutes: 30, contacts: ['77'] }
+        });
+        expect(res.successful).toBe(false);
+        expect(res.returnMessage.message).toMatch(/Could not read jobs from ServiceTitan \(HTTP 403\)/);
+        expect(res.returnMessage.message).toMatch(/Jobs \(read\)/);
+    });
+
+    test("shows ServiceTitan's validation reason when it rejects the appointment", async () => {
+        nock('https://jpm.test').get(`/jpm/v2/tenant/${T1}/jobs`).query(true).times(4)
+            .reply(200, { data: [{ id: 3, jobNumber: 'J3', customerId: 77, jobStatus: 'Scheduled', modifiedOn: '2026-12-01T00:00:00Z' }] });
+        nock('https://jpm.test').post(`/jpm/v2/tenant/${T1}/appointments`).reply(400, {
+            title: 'ServiceTitan.JobAppointments.Services.Exceptions.ModelValidationException: PlanStart is invalid; PlanEnd is invalid.',
+            status: 400
+        });
+        const res = await createAppointmentInterfaces(makeHelpers()).createAppointment({
+            user, payload: { startTimeUtc: '2026-12-12T09:00:00Z', durationMinutes: 60, contacts: ['77'] }
+        });
+        expect(res.successful).toBe(false);
+        expect(res.returnMessage.message).toBe('ServiceTitan did not accept this appointment: PlanStart is invalid; PlanEnd is invalid. Try another time, or check job J3 in ServiceTitan.');
     });
 
     test('needs a customer and a start time', async () => {
@@ -178,7 +266,7 @@ describe('createAppointment', () => {
 
     test("uses the customer's tenant in a multi-tenant account", async () => {
         const helpers = makeHelpers({ tenants: [T1, T2], resolvedTenant: T2 });
-        nock('https://jpm.test').get(`/jpm/v2/tenant/${T2}/jobs`).query(true)
+        nock('https://jpm.test').get(`/jpm/v2/tenant/${T2}/jobs`).query(true).times(4)
             .reply(200, { data: [{ id: 5, customerId: 77, jobStatus: 'Scheduled', modifiedOn: '2026-12-01T00:00:00Z' }] });
         nock('https://jpm.test').post(`/jpm/v2/tenant/${T2}/appointments`).reply(200, appt({ id: 700 }));
         nock('https://jpm.test').get(`/crm/v2/tenant/${T2}/customers`).query(true).reply(200, { data: [] });
@@ -201,10 +289,10 @@ describe('updateAppointment', () => {
             user, appointmentId: `${T1}_501`, patchBody: { startTimeUtc: '2026-12-11T15:00:00Z', durationMinutes: 60 }
         });
         expect(rescheduleBody).toEqual({
-            start: '2026-12-11T15:00:00.000Z',
-            end: '2026-12-11T16:00:00.000Z',
-            arrivalWindowStart: '2026-12-11T14:00:00.000Z',
-            arrivalWindowEnd: '2026-12-11T16:00:00.000Z'
+            start: '2026-12-11T15:00:00Z',
+            end: '2026-12-11T16:00:00Z',
+            arrivalWindowStart: '2026-12-11T14:00:00Z',
+            arrivalWindowEnd: '2026-12-11T16:00:00Z'
         });
         expect(res.appointment.startTimeUtc).toBe('2026-12-11T15:00:00.000Z');
     });

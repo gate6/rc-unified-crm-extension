@@ -19,11 +19,11 @@
 // Multi-tenant: an appointment id is "<tenantId>_<appointmentId>" so every later call (refresh,
 // update, confirm, cancel) goes back to the tenant the appointment came from.
 //
-// Endpoint status: GET/POST/DELETE /appointments and /appointments/{id}, and the appointment
-// fields, are confirmed against a published ServiceTitan client. The list filters
-// (customerId, startsOnOrAfter, startsBefore), /reschedule, /special-instructions, /confirmation
-// and the jobs filter (customerId, sort) follow ServiceTitan's JPM v2 naming but are NOT yet
-// verified: check them on the integration tenant before this goes to production.
+// Endpoint status (verified on the integration tenant, 2026-12-11): list with startsOnOrAfter /
+// startsBefore (no `sort` - every sort value is rejected), create without an arrival window,
+// PATCH /reschedule (accepts the arrival window), PUT /special-instructions, PUT /confirmation and
+// DELETE all work. The open-job lookup (customerId + one jobStatus per request) is the one the
+// job-management integration (PR #372) uses.
 const moment = require('moment');
 const axios = require('axios');
 const apiLog = require('../shared/apiLogger');
@@ -35,7 +35,9 @@ const DEFAULT_PAST_DAYS = 1;
 const DEFAULT_FUTURE_DAYS = 30;
 const PAGE_SIZE = 200;
 const MAX_PAGES = 5;
-const CLOSED_JOB_STATUSES = ['completed', 'canceled', 'cancelled'];
+// Open job statuses, as in the job-management integration (PR #372, verified on the integration
+// tenant). ServiceTitan's `jobStatus` filter takes ONE value, so each status is its own request.
+const ACTIVE_JOB_STATUSES = ['Scheduled', 'Dispatched', 'InProgress', 'Hold'];
 
 // The JPM base for a tenant: the integration tenant uses the integration host, like CRM calls.
 function getJpmBaseUrl(helpers, tenantId) {
@@ -64,6 +66,11 @@ function toUtcIso(value) {
     if (!value) return null;
     const parsed = moment.utc(value);
     return parsed.isValid() ? parsed.toISOString() : null;
+}
+
+// The time format sent to ServiceTitan: ISO 8601 UTC to the second, e.g. 2026-12-12T07:08:00Z.
+function toServiceTitanTime(value) {
+    return moment.utc(value).format('YYYY-MM-DDTHH:mm:ss[Z]');
 }
 
 function mapStatus(appointment) {
@@ -152,31 +159,61 @@ async function getMappedAppointment({ helpers, tenantId, appointmentId, auth, st
     return mapAppointment({ appointment, tenantId, customerName: names.get(String(appointment?.customerId)) });
 }
 
-// First contact id from the create payload (ids, or objects with an id).
-function firstContactId(payload) {
+// Every ServiceTitan customer id in the create payload, in the order given (ids, or objects with
+// an id). The participant picker sends each matched customer, so there can be several.
+function contactIds(payload) {
     const list = payload?.contacts ?? payload?.attendees ?? (payload?.attendee ? [payload.attendee] : []);
+    const ids = [];
     for (const entry of (Array.isArray(list) ? list : [list])) {
-        const id = typeof entry === 'object' ? entry?.id : entry;
-        if (id !== undefined && id !== null && String(id).trim() && /^\d+$/.test(String(id).trim())) {
-            return String(id).trim();
-        }
+        const id = String((typeof entry === 'object' ? entry?.id : entry) ?? '').trim();
+        if (/^\d+$/.test(id) && !ids.includes(id)) ids.push(id);
     }
-    return payload?.contactId ? String(payload.contactId) : null;
+    if (ids.length === 0 && /^\d+$/.test(String(payload?.contactId ?? '').trim())) {
+        ids.push(String(payload.contactId).trim());
+    }
+    return ids;
 }
 
-// The customer's most recently modified job that is not completed or cancelled.
-async function findOpenJob({ helpers, tenantId, customerId, auth, stAppKey }) {
-    const res = await appointmentApiClient.get(`${getJpmBaseUrl(helpers, tenantId)}/${tenantId}/jobs`, {
-        headers: headers(auth, stAppKey),
-        params: { customerId, pageSize: 50, sort: '-modifiedOn' },
-        _operation: 'createAppointment'
+// The customer's open jobs (one request per open status), most recently modified first, plus the
+// status lookups that failed (so "no open job" and "could not read jobs" can be told apart).
+async function fetchOpenJobs({ helpers, tenantId, customerId, auth, stAppKey }) {
+    const jpmBase = getJpmBaseUrl(helpers, tenantId);
+    const failedLookups = [];
+    // One status failing must not cost us the others.
+    const responses = await Promise.all(ACTIVE_JOB_STATUSES.map(jobStatus =>
+        appointmentApiClient.get(`${jpmBase}/${tenantId}/jobs`, {
+            headers: headers(auth, stAppKey),
+            params: { customerId, jobStatus, pageSize: 50 },
+            _operation: 'createAppointment'
+        }).catch(error => {
+            const status = error?.response?.status ?? null;
+            console.warn(`[ServiceTitan][appointments] ${jobStatus} job lookup failed:`, status || error.message);
+            failedLookups.push({ jobStatus, status });
+            return null;
+        })
+    ));
+    const seen = new Set();
+    const jobs = [];
+    const returnedPerStatus = {};
+    responses.forEach((res, index) => {
+        const rows = res?.data?.data || [];
+        if (res) returnedPerStatus[ACTIVE_JOB_STATUSES[index]] = rows.length;
+        for (const job of rows) {
+            // Recheck the customer: never put an appointment on another customer's job.
+            if (job?.id == null || seen.has(job.id) || String(job.customerId) !== String(customerId)) continue;
+            seen.add(job.id);
+            jobs.push(job);
+        }
     });
-    const jobs = (res.data?.data || [])
-        // Recheck the customer: never put an appointment on another customer's job.
-        .filter(job => String(job?.customerId) === String(customerId))
-        .filter(job => !CLOSED_JOB_STATUSES.includes(String(job?.jobStatus || '').toLowerCase()))
-        .sort((a, b) => moment.utc(b.modifiedOn).valueOf() - moment.utc(a.modifiedOn).valueOf());
-    return jobs[0] || null;
+    jobs.sort((a, b) => moment.utc(b.modifiedOn).valueOf() - moment.utc(a.modifiedOn).valueOf());
+    console.log('[ServiceTitan][appointments] open-job lookup', {
+        tenantId,
+        customerId,
+        returnedPerStatus,
+        failedLookups,
+        openJobs: jobs.map(job => ({ id: job.id, jobNumber: job.jobNumber, jobStatus: job.jobStatus }))
+    });
+    return { jobs, failedLookups };
 }
 
 function createAppointmentInterfaces(helpers) {
@@ -186,8 +223,12 @@ function createAppointmentInterfaces(helpers) {
         apiLog.logStart('ServiceTitan', 'listAppointments', { range });
 
         const { auth, stAppKey } = await getContext(helpers, user);
-        const startsOnOrAfter = toUtcIso(range?.startTime) || moment.utc().subtract(DEFAULT_PAST_DAYS, 'days').startOf('day').toISOString();
-        const startsBefore = toUtcIso(range?.endTime) || moment.utc().add(DEFAULT_FUTURE_DAYS, 'days').endOf('day').toISOString();
+        // Core sends an inclusive calendar-date window { startDate, endDate } (YYYY-MM-DD);
+        // startTime/endTime are accepted too. No range: yesterday .. 30 days ahead.
+        const rangeStart = range?.startDate ? moment.utc(range.startDate).startOf('day').toISOString() : toUtcIso(range?.startTime);
+        const rangeEnd = range?.endDate ? moment.utc(range.endDate).add(1, 'day').startOf('day').toISOString() : toUtcIso(range?.endTime);
+        const startsOnOrAfter = rangeStart || moment.utc().subtract(DEFAULT_PAST_DAYS, 'days').startOf('day').toISOString();
+        const startsBefore = rangeEnd || moment.utc().add(DEFAULT_FUTURE_DAYS, 'days').endOf('day').toISOString();
 
         // Each connected tenant in parallel; one failing tenant doesn't hide the others.
         const tenantIds = helpers.getTenantIds(user);
@@ -196,7 +237,8 @@ function createAppointmentInterfaces(helpers) {
             for (let page = 1; page <= MAX_PAGES; page++) {
                 const res = await appointmentApiClient.get(`${getJpmBaseUrl(helpers, tenantId)}/${tenantId}/appointments`, {
                     headers: headers(auth, stAppKey),
-                    params: { startsOnOrAfter, startsBefore, page, pageSize: PAGE_SIZE, sort: '+start' },
+                    // No `sort`: ServiceTitan rejects '+start' / 'start' / 'Start' (400). Sorted below instead.
+                    params: { startsOnOrAfter, startsBefore, page, pageSize: PAGE_SIZE },
                     _operation: 'listAppointments'
                 });
                 records.push(...(res.data?.data || []));
@@ -208,7 +250,28 @@ function createAppointmentInterfaces(helpers) {
 
         const failed = perTenant.filter(result => result.status === 'rejected');
         if (failed.length === tenantIds.length && failed.length > 0) {
-            throw failed[0].reason;
+            const error = failed[0].reason;
+            const status = error?.response?.status ?? null;
+            apiLog.logFailure('ServiceTitan', 'listAppointments', {
+                status,
+                url: error?.config?.url,
+                params: error?.config?.params,
+                responseBody: apiLog.truncate(error?.response?.data),
+                message: error?.message
+            });
+            // A real credential failure (401, or a failed token refresh) still goes to core, which
+            // asks the user to reconnect. Any other ServiceTitan 4xx is shown as it is, because
+            // core would turn it into a misleading "Authorization error".
+            const failedTokenRefresh = error?.config?._operation === 'getRefreshedAuthToken';
+            if (status === 401 || failedTokenRefresh || !(status >= 400 && status < 500)) {
+                throw error;
+            }
+            const raw = String(error.response.data?.title || error.response.data?.message || '');
+            const detail = raw.replace(/^.*Exception:\s*/, '').trim().replace(/\.+$/, '');
+            const hint = status === 403
+                ? ' The ServiceTitan app needs Job Planning & Management > Appointments (read) access.'
+                : '';
+            return failure(`ServiceTitan could not list appointments (HTTP ${status}${detail ? `: ${detail}` : ''}).${hint}`, 'danger');
         }
         const appointments = perTenant
             .filter(result => result.status === 'fulfilled')
@@ -233,40 +296,98 @@ function createAppointmentInterfaces(helpers) {
         if (licenseError) return licenseError;
         apiLog.logStart('ServiceTitan', 'createAppointment', {});
 
-        const customerId = firstContactId(payload);
-        if (!customerId) {
+        const customerIds = contactIds(payload);
+        if (customerIds.length === 0) {
+            apiLog.logFailure('ServiceTitan', 'createAppointment', { reason: 'no participant' });
             return failure('Please add the ServiceTitan customer this appointment is for.');
         }
         const startIso = toUtcIso(payload?.startTimeUtc ?? payload?.startTime);
         const durationMinutes = Number(payload?.durationMinutes) > 0 ? Number(payload.durationMinutes) : 60;
         if (!startIso) {
+            apiLog.logFailure('ServiceTitan', 'createAppointment', { reason: 'no start time', customerIds });
             return failure('Please choose a start time for the appointment.');
         }
 
         const { auth, stAppKey } = await getContext(helpers, user);
-        const tenantId = await helpers.resolveTenantForCustomer({ user, customerId, auth, stAppKey, contactInfo: { id: customerId }, operation: 'createAppointment' });
-        const job = await findOpenJob({ helpers, tenantId, customerId, auth, stAppKey });
+        // The first participant (in order) that has an open job gets the appointment.
+        let tenantId;
+        let customerId;
+        let job = null;
+        const blockedLookups = [];
+        for (const candidateId of customerIds) {
+            const candidateTenant = await helpers.resolveTenantForCustomer({ user, customerId: candidateId, auth, stAppKey, contactInfo: { id: candidateId }, operation: 'createAppointment' });
+            const { jobs: openJobs, failedLookups } = await fetchOpenJobs({ helpers, tenantId: candidateTenant, customerId: candidateId, auth, stAppKey });
+            if (openJobs.length > 0) {
+                tenantId = candidateTenant;
+                customerId = candidateId;
+                job = openJobs[0];
+                break;
+            }
+            // Every status lookup failed: we don't know whether this customer has a job.
+            if (failedLookups.length === ACTIVE_JOB_STATUSES.length) {
+                blockedLookups.push({ customerId: candidateId, statuses: failedLookups.map(f => f.status) });
+            }
+        }
         if (!job) {
-            return failure('This customer has no open job in ServiceTitan. Create the job in ServiceTitan first, then add the appointment.');
+            if (blockedLookups.length > 0) {
+                const code = blockedLookups[0].statuses.find(Boolean);
+                apiLog.logFailure('ServiceTitan', 'createAppointment', { reason: 'job lookup failed', customerIds, blockedLookups });
+                const accessHint = code === 401 || code === 403
+                    ? ' The ServiceTitan app needs Job Planning & Management > Jobs (read) access.'
+                    : ' Please try again.';
+                return failure(`Could not read jobs from ServiceTitan${code ? ` (HTTP ${code})` : ''}.${accessHint}`, 'danger');
+            }
+            apiLog.logFailure('ServiceTitan', 'createAppointment', { reason: 'no open job', customerIds });
+            return failure(customerIds.length > 1
+                ? 'None of these customers has an open job in ServiceTitan. Create the job in ServiceTitan first, then add the appointment.'
+                : 'This customer has no open job in ServiceTitan. Create the job in ServiceTitan first, then add the appointment.');
         }
 
         const start = moment.utc(startIso);
         const end = start.clone().add(durationMinutes, 'minutes');
         const specialInstructions = [payload?.title, payload?.summary ?? payload?.description].filter(Boolean).join('\n') || undefined;
-        const res = await appointmentApiClient.post(`${getJpmBaseUrl(helpers, tenantId)}/${tenantId}/appointments`, {
+        // No arrival window: POST /appointments rejects any arrivalWindowStart/End with
+        // "PlanStart is invalid; PlanEnd is invalid" (verified on the integration tenant);
+        // only PATCH /reschedule accepts one.
+        const body = {
             jobId: job.id,
-            start: start.toISOString(),
-            end: end.toISOString(),
-            arrivalWindowStart: start.toISOString(),
-            arrivalWindowEnd: end.toISOString(),
+            start: toServiceTitanTime(start),
+            end: toServiceTitanTime(end),
             ...(specialInstructions && { specialInstructions })
-        }, { headers: headers(auth, stAppKey), _operation: 'createAppointment' });
+        };
+        console.log('[ServiceTitan][createAppointment] posting appointment', {
+            tenantId, customerId, jobNumber: job.jobNumber, receivedStartTimeUtc: payload?.startTimeUtc ?? payload?.startTime, durationMinutes, body
+        });
+        let res;
+        try {
+            res = await appointmentApiClient.post(`${getJpmBaseUrl(helpers, tenantId)}/${tenantId}/appointments`, body,
+                { headers: headers(auth, stAppKey), _operation: 'createAppointment' });
+        } catch (error) {
+            // The axios interceptor already logged the request/response bodies (never headers).
+            apiLog.logFailure('ServiceTitan', 'createAppointment', {
+                reason: 'ServiceTitan rejected the appointment',
+                customerId,
+                jobId: job.id,
+                status: error?.response?.status ?? null,
+                responseBody: apiLog.truncate(error?.response?.data)
+            });
+            if (error?.response?.status === 400) {
+                // Show ServiceTitan's validation reason instead of a generic error, e.g.
+                // "...ModelValidationException: PlanStart is invalid; PlanEnd is invalid."
+                const raw = String(error.response.data?.title || error.response.data?.message || '');
+                const detail = raw.replace(/^.*Exception:\s*/, '').trim().replace(/\.+$/, '');
+                return failure(`ServiceTitan did not accept this appointment${detail ? `: ${detail}` : ''}. Try another time, or check job ${job.jobNumber || job.id} in ServiceTitan.`, 'danger');
+            }
+            throw error;
+        }
 
         const created = res.data?.id ? res.data : null;
         const appointment = created
             ? mapAppointment({ appointment: created, tenantId, customerName: (await fetchCustomerNames({ helpers, tenantId, auth, stAppKey, customerIds: [created.customerId || customerId] })).get(String(created.customerId || customerId)) })
             : null;
-        apiLog.logSuccess('ServiceTitan', 'createAppointment', { appointmentId: created?.id, jobId: job.id });
+        apiLog.logSuccess('ServiceTitan', 'createAppointment', {
+            customerId, jobId: job.id, appointmentId: created?.id, start: created?.start, end: created?.end, status: res.status
+        });
         return {
             appointmentId: appointment?.id ?? (created?.id ? encodeAppointmentId(tenantId, created.id) : ''),
             appointment,
@@ -291,15 +412,17 @@ function createAppointmentInterfaces(helpers) {
             const end = start.clone().add(newDuration ?? Math.max(1, oldEnd.diff(oldStart, 'minutes')), 'minutes');
             // Keep the arrival window where it was relative to the start.
             const shiftMs = start.valueOf() - oldStart.valueOf();
-            const shift = (value) => (value ? moment.utc(value).add(shiftMs, 'ms').toISOString() : start.toISOString());
+            const shift = (value) => toServiceTitanTime(value ? moment.utc(value).add(shiftMs, 'ms') : start);
             const changed = start.valueOf() !== oldStart.valueOf() || end.valueOf() !== oldEnd.valueOf();
             if (changed) {
-                await appointmentApiClient.patch(`${base}/reschedule`, {
-                    start: start.toISOString(),
-                    end: end.toISOString(),
+                const body = {
+                    start: toServiceTitanTime(start),
+                    end: toServiceTitanTime(end),
                     arrivalWindowStart: shift(current.arrivalWindowStart),
-                    arrivalWindowEnd: current.arrivalWindowEnd ? shift(current.arrivalWindowEnd) : end.toISOString()
-                }, { headers: headers(auth, stAppKey), _operation: 'updateAppointment' });
+                    arrivalWindowEnd: current.arrivalWindowEnd ? shift(current.arrivalWindowEnd) : toServiceTitanTime(end)
+                };
+                console.log('[ServiceTitan][updateAppointment] rescheduling', { tenantId, appointmentId: id, body });
+                await appointmentApiClient.patch(`${base}/reschedule`, body, { headers: headers(auth, stAppKey), _operation: 'updateAppointment' });
             }
         }
 
