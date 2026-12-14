@@ -11,10 +11,10 @@
  *
  * Monday's GraphQL client (mondayRequest) is replaced by a fake that answers by operation.
  */
-const { createAppointmentInterfaces, withAppointments, mapAppointment, contactsFrom, columnValues, parseRange, clearColumnCache, BOARD_NAME } = require('../../src/connectors/monday/appointments');
+const { createAppointmentInterfaces, withAppointments, mapAppointment, contactsFrom, columnValues, parseRange, clearColumnCache, timelineIdsOf, timelineEntry, BOARD_NAME, ACTIVITY_NAME } = require('../../src/connectors/monday/appointments');
 
 const BOARD = '900';
-const COLS = { start: 'date_1', duration: 'numbers_1', status: 'text_1', contact: 'text_2', contactId: 'text_3', notes: 'long_text_1' };
+const COLS = { start: 'date_1', duration: 'numbers_1', status: 'text_1', contact: 'text_2', contactId: 'text_3', notes: 'long_text_1', timeline: 'text_4' };
 const BOARD_COLUMNS = [
     { id: 'name', title: 'Name', type: 'name' },
     { id: COLS.start, title: 'Start', type: 'date' },
@@ -22,7 +22,8 @@ const BOARD_COLUMNS = [
     { id: COLS.status, title: 'Appointment Status', type: 'text' },
     { id: COLS.contact, title: 'Contact', type: 'text' },
     { id: COLS.contactId, title: 'Contact ID', type: 'text' },
-    { id: COLS.notes, title: 'Notes', type: 'long_text' }
+    { id: COLS.notes, title: 'Notes', type: 'long_text' },
+    { id: COLS.timeline, title: 'Timeline Item ID', type: 'text' }
 ];
 
 const item = (overrides: Record<string, any> = {}, values: Record<string, any> = {}) => {
@@ -33,6 +34,7 @@ const item = (overrides: Record<string, any> = {}, values: Record<string, any> =
         contact: 'Jane Doe',
         contactId: '111',
         notes: 'Bring docs',
+        timeline: '',
         ...values
     };
     return {
@@ -46,7 +48,8 @@ const item = (overrides: Record<string, any> = {}, values: Record<string, any> =
             { id: COLS.status, type: 'text', text: v.status, value: JSON.stringify(v.status) },
             { id: COLS.contact, type: 'text', text: v.contact, value: JSON.stringify(v.contact) },
             { id: COLS.contactId, type: 'text', text: v.contactId, value: JSON.stringify(v.contactId) },
-            { id: COLS.notes, type: 'long_text', text: v.notes, value: JSON.stringify({ text: v.notes }) }
+            { id: COLS.notes, type: 'long_text', text: v.notes, value: JSON.stringify({ text: v.notes }) },
+            { id: COLS.timeline, type: 'text', text: v.timeline, value: JSON.stringify(v.timeline) }
         ],
         ...overrides
     };
@@ -72,7 +75,30 @@ function makeApi(handlers: Record<string, any>, options: { licenseError?: any } 
 }
 
 const columnsHandler = () => ({ data: { boards: [{ id: BOARD, columns: BOARD_COLUMNS }] } });
-const userWithBoard = () => ({ platformAdditionalInfo: { appointmentBoardId: BOARD }, userSettings: {} });
+const userWithBoard = () => ({ hostname: 'acme.monday.com', platformAdditionalInfo: { appointmentBoardId: BOARD }, userSettings: {} });
+
+// Fake custom-activity and timeline calls; `log` records what was created and deleted.
+function timelineFake(opts: { activities?: any[]; failCreate?: boolean; failDelete?: boolean } = {}) {
+    const log: { created: any[]; deleted: string[]; activityCreated: any[] } = { created: [], deleted: [], activityCreated: [] };
+    let n = 0;
+    const handlers = {
+        custom_activity: () => ({ data: { custom_activity: opts.activities ?? [{ id: 'act-1', name: ACTIVITY_NAME }] } }),
+        create_custom_activity: (v: any) => { log.activityCreated.push(v); return { data: { create_custom_activity: { id: 'act-new' } } }; },
+        create_timeline_item: (v: any) => {
+            if (opts.failCreate) return { errors: [{ message: 'Timeline unavailable' }] };
+            log.created.push(v);
+            return { data: { create_timeline_item: { id: `tl-${++n}` } } };
+        },
+        delete_timeline_item: (v: any) => {
+            log.deleted.push(v.id);
+            return opts.failDelete ? { errors: [{ message: 'Timeline item not found' }] } : { data: { delete_timeline_item: { id: v.id } } };
+        }
+    };
+    return { handlers, log };
+}
+// Only the writes that change appointment fields (not the timeline-id write).
+const fieldWrites = (calls: any[]) => calls.filter(c => c.query.includes('change_multiple')).map(c => JSON.parse(c.variables.values)).filter(v => !(COLS.timeline in v));
+const timelineWrites = (calls: any[]) => calls.filter(c => c.query.includes('change_multiple')).map(c => JSON.parse(c.variables.values)).filter(v => COLS.timeline in v);
 const authHeader = 'Bearer tok';
 
 beforeEach(() => clearColumnCache());
@@ -178,7 +204,7 @@ describe('board resolution', () => {
         expect(calls.find(c => c.query.includes('create_board')).variables).toEqual({ name: BOARD_NAME });
         expect(created).toEqual([
             ['Start', 'date'], ['Duration (min)', 'numbers'], ['Appointment Status', 'text'],
-            ['Contact', 'text'], ['Contact ID', 'text'], ['Notes', 'long_text']
+            ['Contact', 'text'], ['Contact ID', 'text'], ['Notes', 'long_text'], ['Timeline Item ID', 'text']
         ]);
         expect(result.appointmentId).toBe('5001');
     });
@@ -225,6 +251,8 @@ describe('createAppointment', () => {
         let vars: any;
         const { api } = makeApi({
             'columns {': columnsHandler,
+            ...timelineFake().handlers,
+            change_multiple_column_values: () => ({ data: { change_multiple_column_values: item() } }),
             create_item: (v: any) => { vars = v; return { data: { create_item: item({ name: v.name }) } }; }
         });
         const result = await api.createAppointment({
@@ -282,7 +310,7 @@ describe('createAppointment', () => {
     test('uses the payload name without a lookup', async () => {
         const { api, calls } = makeApi({ 'columns {': columnsHandler, create_item: () => ({ data: { create_item: item() } }) });
         await api.createAppointment({ user: userWithBoard(), authHeader, payload: { startTimeUtc: '2026-12-15T15:00:00Z', contacts: [{ id: '111', name: 'Jane' }] } });
-        expect(calls.some(c => c.query.includes('{ id name }'))).toBe(false);
+        expect(calls.some(c => c.query.includes('items(ids: $ids) { id name }'))).toBe(false);
     });
 
     test('a failed name lookup does not block the create', async () => {
@@ -318,37 +346,37 @@ describe('existing appointments', () => {
     });
 
     test('update writes only what changed', async () => {
-        let vars: any;
-        const { api } = makeApi({
+        const tl = timelineFake();
+        const { api, calls } = makeApi({
             'columns {': columnsHandler,
             'items(ids': () => ({ data: { items: [item()] } }),
-            change_multiple_column_values: (v: any) => { vars = v; return { data: { change_multiple_column_values: item({ name: 'Renewal' }, { start: { date: '2026-12-16', time: '16:30:00' } }) } }; }
+            ...tl.handlers,
+            change_multiple_column_values: () => ({ data: { change_multiple_column_values: item({ name: 'Renewal' }, { start: { date: '2026-12-16', time: '16:30:00' } }) } })
         });
         const result = await api.updateAppointment({
             user: userWithBoard(), authHeader, appointmentId: '5001',
             patchBody: { startTimeUtc: '2026-12-16T16:30:00Z', durationMinutes: 45, title: 'Renewal', summary: 'Bring docs' }
         });
-        expect(vars.itemId).toBe('5001');
-        expect(JSON.parse(vars.values)).toEqual({ name: 'Renewal', [COLS.start]: { date: '2026-12-16', time: '16:30:00' } });
+        expect(calls.find(c => c.query.includes('change_multiple')).variables.itemId).toBe('5001');
+        expect(fieldWrites(calls)).toEqual([{ name: 'Renewal', [COLS.start]: { date: '2026-12-16', time: '16:30:00' } }]);
         expect(result.appointment.startTimeUtc).toBe('2026-12-16T16:30:00.000Z');
+        expect(result.returnMessage).toBeUndefined();
     });
 
     test('update with new contacts looks up their names; same contacts are not rewritten', async () => {
-        let vars: any;
         const { api, calls } = makeApi({
             'columns {': columnsHandler,
             'items(ids': () => ({ data: { items: [item()] } }),
             '{ id name }': () => ({ data: { items: [{ id: '222', name: 'Bo Lee' }] } }),
-            change_multiple_column_values: (v: any) => { vars = v; return { data: { change_multiple_column_values: item({}, { contact: 'Bo Lee', contactId: '222' }) } }; }
+            ...timelineFake().handlers,
+            change_multiple_column_values: () => ({ data: { change_multiple_column_values: item({}, { contact: 'Bo Lee', contactId: '222' }) } })
         });
         const result = await api.updateAppointment({ user: userWithBoard(), authHeader, appointmentId: '5001', patchBody: { contacts: [{ id: '222' }] } });
-        expect(JSON.parse(vars.values)).toEqual({ [COLS.contact]: 'Bo Lee', [COLS.contactId]: '222' });
+        expect(fieldWrites(calls)).toEqual([{ [COLS.contact]: 'Bo Lee', [COLS.contactId]: '222' }]);
         expect(result.appointment.participantName).toBe('Bo Lee');
-        vars = null;
         const before = calls.length;
         await api.updateAppointment({ user: userWithBoard(), authHeader, appointmentId: '5001', patchBody: { contacts: [{ id: '111' }] } });
-        expect(vars).toBeNull();
-        expect(calls.slice(before).some(c => c.query.includes('{ id name }'))).toBe(false);
+        expect(calls.slice(before).some(c => /\{ id name \}|change_multiple|timeline_item/.test(c.query))).toBe(false);
     });
 
     test('update with no change makes no write', async () => {
@@ -358,20 +386,25 @@ describe('existing appointments', () => {
     });
 
     test('confirm sets the status text once; status routes work', async () => {
-        const writes: any[] = [];
         let current = item();
-        const { api } = makeApi({
+        const { api, calls } = makeApi({
             'columns {': columnsHandler,
             'items(ids': () => ({ data: { items: [current] } }),
-            change_multiple_column_values: (v: any) => { writes.push(JSON.parse(v.values)); current = item({}, { status: 'Confirmed' }); return { data: { change_multiple_column_values: current } }; }
+            ...timelineFake().handlers,
+            change_multiple_column_values: (v: any) => {
+                const values = JSON.parse(v.values);
+                if (values[COLS.status]) current = item({}, { status: values[COLS.status] });
+                return { data: { change_multiple_column_values: current } };
+            }
         });
         const result = await api.updateAppointment({ user: userWithBoard(), authHeader, appointmentId: '5001', patchBody: { status: 'confirmed' } });
         expect(result.appointment.status).toBe('confirmed');
-        expect(writes).toEqual([{ [COLS.status]: 'Confirmed' }]);
+        expect(result.returnMessage.message).toBe('Appointment confirmed.');
+        expect(fieldWrites(calls)).toEqual([{ [COLS.status]: 'Confirmed' }]);
         await api.confirmAppointment({ user: userWithBoard(), authHeader, appointmentId: '5001' });
-        expect(writes).toHaveLength(1);
+        expect(fieldWrites(calls)).toHaveLength(1);
         await api.updateAppointment({ user: userWithBoard(), authHeader, appointmentId: '5001', patchBody: { status: 'scheduled' } });
-        expect(writes[1]).toEqual({ [COLS.status]: 'Scheduled' });
+        expect(fieldWrites(calls)[1]).toEqual({ [COLS.status]: 'Scheduled' });
     });
 
     test('cancel archives the item; an archived one is already cancelled', async () => {
@@ -380,6 +413,7 @@ describe('existing appointments', () => {
         const { api } = makeApi({
             'columns {': columnsHandler,
             'items(ids': () => ({ data: { items: [current] } }),
+            ...timelineFake().handlers,
             archive_item: (v: any) => { archived = v.itemId; return { data: { archive_item: { id: v.itemId } } }; }
         });
         const result = await api.updateAppointment({ user: userWithBoard(), authHeader, appointmentId: '5001', patchBody: { status: 'cancelled' } });
@@ -395,6 +429,161 @@ describe('existing appointments', () => {
         const { api, calls } = makeApi({ 'columns {': columnsHandler });
         expect((await api.refreshAppointment({ user: userWithBoard(), authHeader, appointmentId: 'abc' })).returnMessage.message).toBe('This appointment no longer exists in Monday.');
         expect(calls.some(c => c.query.includes('items(ids'))).toBe(false);
+    });
+});
+
+describe('contact timeline', () => {
+    const createPayload = { title: 'Site visit', startTimeUtc: '2026-12-15T15:00:00Z', durationMinutes: 45, summary: 'Bring docs', contacts: [{ id: '111', name: 'Jane Doe' }, { id: '222', name: 'Bo' }] };
+    const createApi = (tl: any, extra: Record<string, any> = {}) => makeApi({
+        'columns {': columnsHandler,
+        ...tl.handlers,
+        create_item: () => ({ data: { create_item: item({}, { contact: 'Jane Doe, Bo', contactId: '111,222' }) } }),
+        change_multiple_column_values: () => ({ data: { change_multiple_column_values: item() } }),
+        ...extra
+    });
+
+    test('helpers: stored ids and the entry text', () => {
+        expect(timelineIdsOf(item({}, { timeline: 'a, b' }), COLS)).toEqual(['a', 'b']);
+        expect(timelineIdsOf(item(), { ...COLS, timeline: undefined })).toEqual([]);
+        const entry = timelineEntry({ ...mapAppointment(item({}, { status: 'Confirmed' }), COLS) }, 'https://x/boards/1/pulses/2');
+        expect(entry.title).toBe('[Confirmed] Site visit — 2026-12-15T15:00:00Z');
+        expect(entry.summary).toBe('Confirmed · 45 min');
+        expect(entry.content).toBe('Status: Confirmed\nStart (UTC): 2026-12-15T15:00:00Z\nDuration: 45 min\nNotes: Bring docs\nAppointment: https://x/boards/1/pulses/2');
+    });
+
+    test('create adds a timeline item on each contact and stores the ids', async () => {
+        const tl = timelineFake();
+        const { api, calls } = createApi(tl);
+        const result = await api.createAppointment({ user: userWithBoard(), authHeader, payload: createPayload });
+        expect(tl.log.created.map(v => v.itemId)).toEqual(['111', '222']);
+        expect(tl.log.created[0]).toEqual({
+            itemId: '111',
+            activityId: 'act-1',
+            title: 'Site visit — 2026-12-15T15:00:00Z',
+            timestamp: '2026-12-15T15:00:00Z',
+            summary: 'Scheduled · 45 min',
+            content: 'Status: Scheduled\nStart (UTC): 2026-12-15T15:00:00Z\nDuration: 45 min\nNotes: Bring docs\nAppointment: https://acme.monday.com/boards/900/pulses/5001',
+            range: { start_timestamp: '2026-12-15T15:00:00Z', end_timestamp: '2026-12-15T15:45:00Z' }
+        });
+        expect(timelineWrites(calls)).toEqual([{ [COLS.timeline]: 'tl-1,tl-2' }]);
+        expect(tl.log.deleted).toEqual([]);
+        expect(result.returnMessage).toEqual({ message: `Appointment added to the "${BOARD_NAME}" board.`, messageType: 'success', ttl: 3000 });
+    });
+
+    test('the custom activity is found by name, remembered, and not looked up again', async () => {
+        const tl = timelineFake({ activities: [{ id: 'other', name: 'Call' }, { id: 'act-9', name: ACTIVITY_NAME.toLowerCase() }] });
+        const { api, calls } = createApi(tl);
+        const update = jest.fn(async () => {});
+        await api.createAppointment({ user: { ...userWithBoard(), update }, authHeader, payload: createPayload });
+        expect(tl.log.activityCreated).toEqual([]);
+        expect(tl.log.created[0].activityId).toBe('act-9');
+        expect(update).toHaveBeenCalledWith({ platformAdditionalInfo: { appointmentBoardId: BOARD, appointmentActivityId: 'act-9' } });
+        await api.createAppointment({ user: userWithBoard(), authHeader, payload: createPayload });
+        expect(calls.filter(c => c.query.includes('query { custom_activity'))).toHaveLength(1);
+    });
+
+    test('a missing custom activity is created with valid enum values', async () => {
+        const tl = timelineFake({ activities: [] });
+        const { api, calls } = createApi(tl);
+        await api.createAppointment({ user: userWithBoard(), authHeader, payload: createPayload });
+        expect(tl.log.activityCreated).toEqual([{ name: ACTIVITY_NAME, color: 'CELTIC_BLUE', icon: 'CONFERENCE' }]);
+        expect(calls.find(c => c.query.includes('create_custom_activity')).query).toContain('$color: CustomActivityColor!, $icon: CustomActivityIcon!');
+        expect(tl.log.created[0].activityId).toBe('act-new');
+    });
+
+    test('a stored activity id is used without asking Monday', async () => {
+        const tl = timelineFake();
+        const { api, calls } = createApi(tl);
+        const user = { ...userWithBoard(), platformAdditionalInfo: { appointmentBoardId: BOARD, appointmentActivityId: 'act-stored' } };
+        await api.createAppointment({ user, authHeader, payload: createPayload });
+        expect(calls.some(c => c.query.includes('custom_activity {'))).toBe(false);
+        expect(tl.log.created[0].activityId).toBe('act-stored');
+    });
+
+    test('a timeline failure does not block the create', async () => {
+        const tl = timelineFake({ failCreate: true });
+        const { api, calls } = createApi(tl);
+        const result = await api.createAppointment({ user: userWithBoard(), authHeader, payload: createPayload });
+        expect(result.appointmentId).toBe('5001');
+        expect(result.returnMessage).toEqual({
+            message: `Appointment added to the "${BOARD_NAME}" board. It could not be added to the contact timeline in Monday.`,
+            messageType: 'warning',
+            ttl: 5000
+        });
+        expect(timelineWrites(calls)).toEqual([{ [COLS.timeline]: '' }]);
+    });
+
+    test('a custom-activity failure does not block the create either', async () => {
+        const tl = timelineFake();
+        const { api } = createApi(tl, { custom_activity: () => ({ errors: [{ message: 'Not authorized' }] }) });
+        const result = await api.createAppointment({ user: userWithBoard(), authHeader, payload: createPayload });
+        expect(result.appointmentId).toBe('5001');
+        expect(result.returnMessage.messageType).toBe('warning');
+        expect(tl.log.created).toEqual([]);
+    });
+
+    test('update deletes the old timeline items, creates new ones and stores their ids', async () => {
+        const tl = timelineFake();
+        const { api, calls } = makeApi({
+            'columns {': columnsHandler,
+            'items(ids': () => ({ data: { items: [item({}, { timeline: 'old-1,old-2' })] } }),
+            ...tl.handlers,
+            change_multiple_column_values: (v: any) => {
+                const values = JSON.parse(v.values);
+                return { data: { change_multiple_column_values: COLS.timeline in values ? item() : item({ name: 'Renewal' }, { timeline: 'old-1,old-2' }) } };
+            }
+        });
+        await api.updateAppointment({ user: userWithBoard(), authHeader, appointmentId: '5001', patchBody: { title: 'Renewal' } });
+        expect(tl.log.deleted).toEqual(['old-1', 'old-2']);
+        expect(tl.log.created.map(v => [v.itemId, v.title])).toEqual([['111', 'Renewal — 2026-12-15T15:00:00Z']]);
+        expect(timelineWrites(calls)).toEqual([{ [COLS.timeline]: 'tl-1' }]);
+    });
+
+    test('confirm recreates the timeline item marked Confirmed', async () => {
+        const tl = timelineFake();
+        const { api, calls } = makeApi({
+            'columns {': columnsHandler,
+            'items(ids': () => ({ data: { items: [item({}, { timeline: 'old-1' })] } }),
+            ...tl.handlers,
+            change_multiple_column_values: () => ({ data: { change_multiple_column_values: item({}, { status: 'Confirmed', timeline: 'old-1' }) } })
+        });
+        const result = await api.confirmAppointment({ user: userWithBoard(), authHeader, appointmentId: '5001' });
+        expect(tl.log.deleted).toEqual(['old-1']);
+        expect(tl.log.created[0].title).toBe('[Confirmed] Site visit — 2026-12-15T15:00:00Z');
+        expect(tl.log.created[0].summary).toBe('Confirmed · 45 min');
+        expect(timelineWrites(calls)).toEqual([{ [COLS.timeline]: 'tl-1' }]);
+        expect(result.returnMessage.message).toBe('Appointment confirmed.');
+    });
+
+    test('cancel deletes the timeline items before archiving', async () => {
+        const tl = timelineFake();
+        const { api, calls } = makeApi({
+            'columns {': columnsHandler,
+            'items(ids': () => ({ data: { items: [item({}, { timeline: 'old-1,old-2' })] } }),
+            ...tl.handlers,
+            archive_item: (v: any) => ({ data: { archive_item: { id: v.itemId } } })
+        });
+        const result = await api.cancelAppointment({ user: userWithBoard(), authHeader, appointmentId: '5001' });
+        expect(tl.log.deleted).toEqual(['old-1', 'old-2']);
+        const order = calls.map(c => c.query).filter(q => /delete_timeline_item|archive_item/.test(q)).map(q => (q.includes('archive_item') ? 'archive' : 'delete'));
+        expect(order).toEqual(['delete', 'delete', 'archive']);
+        expect(result.appointment.status).toBe('cancelled');
+    });
+
+    test('an already-deleted timeline item is not an error', async () => {
+        const tl = timelineFake({ failDelete: true });
+        let archived = false;
+        const { api } = makeApi({
+            'columns {': columnsHandler,
+            'items(ids': () => ({ data: { items: [item({}, { timeline: 'gone-1' })] } }),
+            ...tl.handlers,
+            archive_item: (v: any) => { archived = true; return { data: { archive_item: { id: v.itemId } } }; }
+        });
+        const result = await api.cancelAppointment({ user: userWithBoard(), authHeader, appointmentId: '5001' });
+        expect(tl.log.deleted).toEqual(['gone-1']);
+        expect(archived).toBe(true);
+        expect(result.successful).toBe(true);
+        expect(result.returnMessage.message).toBe('Appointment cancelled. Monday keeps it in the board archive.');
     });
 });
 

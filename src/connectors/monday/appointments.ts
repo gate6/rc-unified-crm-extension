@@ -17,6 +17,14 @@
 //     be restored); archived items are not listed and refresh as cancelled.
 //   - Every read checks that the item is on the appointment board, so an id from elsewhere
 //     (a contact item) is never edited or archived.
+//   - Contact timeline ("Emails & Activities"): each appointment also gets a timeline item on
+//     every contact item, under a custom activity named "RingCentral Appointment" (found, or
+//     created once, and remembered in platformAdditionalInfo.appointmentActivityId). Timeline
+//     items cannot be edited, so any change (and confirm) deletes them and creates new ones;
+//     cancel deletes them. Their ids are kept in the "Timeline Item ID" column. A timeline
+//     failure never fails the appointment: it is logged and noted in the message.
+//     The start is also written into the title, since Monday does not show `timestamp`
+//     reliably (it is still sent: the schema requires it).
 const moment = require('moment');
 const apiLog = require('../shared/apiLogger');
 
@@ -27,8 +35,14 @@ const COLUMNS = {
     status: { title: 'Appointment Status', type: 'text' },
     contact: { title: 'Contact', type: 'text' },
     contactId: { title: 'Contact ID', type: 'text' },
-    notes: { title: 'Notes', type: 'long_text' }
+    notes: { title: 'Notes', type: 'long_text' },
+    timeline: { title: 'Timeline Item ID', type: 'text' }
 };
+const ACTIVITY_NAME = 'RingCentral Appointment';
+// Valid CustomActivityColor / CustomActivityIcon values in Monday's current schema.
+const ACTIVITY_COLOR = 'CELTIC_BLUE';
+const ACTIVITY_ICON = 'CONFERENCE';
+const TIMELINE_FAILED_NOTE = 'It could not be added to the contact timeline in Monday.';
 const STATUS_LABELS = { scheduled: 'Scheduled', confirmed: 'Confirmed' };
 const DEFAULT_PAST_DAYS = 1;
 const DEFAULT_FUTURE_DAYS = 30;
@@ -40,6 +54,8 @@ const ITEM_FIELDS = 'id name state board { id } column_values { id type text val
 // boardId -> { columns: { key: columnId }, expiry }
 const columnCache = new Map();
 const COLUMN_CACHE_TTL_MS = 5 * 60 * 1000;
+// account hostname -> custom activity id
+const activityCache = new Map();
 
 function failure(message, messageType = 'warning') {
     return { successful: false, returnMessage: { message, messageType, ttl: 5000 } };
@@ -102,7 +118,7 @@ function contactsFrom(payload) {
 }
 
 // Column values to write, keyed by column id.
-function columnValues(columns, { start, durationMinutes, status, contacts, notes, title }) {
+function columnValues(columns, { start, durationMinutes, status, contacts, notes, title, timelineIds }: any) {
     const values = {};
     if (title !== undefined) values.name = title;
     if (start) {
@@ -116,7 +132,32 @@ function columnValues(columns, { start, durationMinutes, status, contacts, notes
         values[columns.contactId] = contacts.map(c => c.id).join(',');
     }
     if (notes !== undefined) values[columns.notes] = { text: notes };
+    if (timelineIds !== undefined && columns.timeline) values[columns.timeline] = timelineIds.join(',');
     return values;
+}
+
+// The timeline item ids stored on an appointment item.
+function timelineIdsOf(item, columns) {
+    if (!columns?.timeline) return [];
+    const cv = (item?.column_values || []).find(c => c.id === columns.timeline);
+    return String(cv?.text || '').split(',').map(s => s.trim()).filter(Boolean);
+}
+
+// The contact-timeline title, summary and content for an appointment (as mapAppointment gives it).
+function timelineEntry(appointment, link) {
+    const confirmed = appointment.status === 'confirmed';
+    const statusLabel = confirmed ? 'Confirmed' : 'Scheduled';
+    const start = appointment.startTimeUtc ? moment.utc(appointment.startTimeUtc).format('YYYY-MM-DDTHH:mm:ss[Z]') : '';
+    const title = `${confirmed ? '[Confirmed] ' : ''}${appointment.title}${start ? ` — ${start}` : ''}`;
+    const summary = `${statusLabel} · ${appointment.durationMinutes || 0} min`;
+    const lines = [
+        `Status: ${statusLabel}`,
+        `Start (UTC): ${start || 'not set'}`,
+        `Duration: ${appointment.durationMinutes || 0} min`,
+        ...(appointment.notes ? [`Notes: ${appointment.notes}`] : []),
+        ...(link ? [`Appointment: ${link}`] : [])
+    ];
+    return { title, summary, content: lines.join('\n') };
 }
 
 function mapAppointment(item, columns) {
@@ -185,19 +226,136 @@ function createAppointmentInterfaces(helpers) {
         return /^\d+$/.test(String(pai.appointmentBoardId ?? '')) ? String(pai.appointmentBoardId) : null;
     }
 
-    async function rememberBoard(user, boardId) {
+    // Stores one value in the user's platformAdditionalInfo (best effort).
+    async function rememberOnUser(user, key, value) {
         if (typeof user?.update !== 'function') return;
         const pai = user.platformAdditionalInfo || user.dataValues?.platformAdditionalInfo || {};
-        if (String(pai.appointmentBoardId ?? '') === String(boardId)) return;
+        if (String(pai[key] ?? '') === String(value)) return;
         try {
-            await user.update({ platformAdditionalInfo: { ...pai, appointmentBoardId: String(boardId) } });
+            await user.update({ platformAdditionalInfo: { ...pai, [key]: String(value) } });
             if (typeof user.changed === 'function') {
                 user.changed('platformAdditionalInfo', true);
                 if (typeof user.save === 'function') await user.save();
             }
         } catch (error) {
-            console.warn('[Monday][appointments] could not store the appointment board id:', error.message);
+            console.warn(`[Monday][appointments] could not store ${key}:`, error.message);
         }
+    }
+
+    function rememberBoard(user, boardId) {
+        return rememberOnUser(user, 'appointmentBoardId', boardId);
+    }
+
+    function userPai(user) {
+        return user?.platformAdditionalInfo || user?.dataValues?.platformAdditionalInfo || {};
+    }
+
+    // The "RingCentral Appointment" custom activity id: memory, then the user record, then
+    // Monday (found by name, or created).
+    async function resolveActivity(user, token, operation) {
+        const cacheKey = String(user?.hostname || user?.dataValues?.hostname || 'default');
+        if (activityCache.has(cacheKey)) return activityCache.get(cacheKey);
+        const stored = String(userPai(user).appointmentActivityId ?? '').trim();
+        if (stored) {
+            activityCache.set(cacheKey, stored);
+            return stored;
+        }
+        const data = await request(token, 'query { custom_activity { id name } }', {}, operation);
+        let id = (data?.custom_activity || []).find(a => String(a?.name || '').trim().toLowerCase() === ACTIVITY_NAME.toLowerCase())?.id;
+        if (!id) {
+            const created = await request(
+                token,
+                'mutation ($name: String!, $color: CustomActivityColor!, $icon: CustomActivityIcon!) { create_custom_activity(name: $name, color: $color, icon_id: $icon) { id } }',
+                { name: ACTIVITY_NAME, color: ACTIVITY_COLOR, icon: ACTIVITY_ICON },
+                operation
+            );
+            id = created?.create_custom_activity?.id;
+            if (!id) throw new Error(`Monday did not create the "${ACTIVITY_NAME}" custom activity`);
+            console.log('[Monday][appointments] created custom activity', { activityId: id });
+        }
+        activityCache.set(cacheKey, String(id));
+        await rememberOnUser(user, 'appointmentActivityId', id);
+        return String(id);
+    }
+
+    function appointmentLink(user, boardId, itemId) {
+        const host = String(user?.hostname || user?.dataValues?.hostname || '').replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+        return host ? `https://${host}/boards/${boardId}/pulses/${itemId}` : '';
+    }
+
+    // Deletes timeline items; one already gone (or any other failure) is logged, never thrown.
+    async function deleteTimelineItems(token, ids, operation) {
+        for (const id of ids) {
+            try {
+                await request(token, 'mutation ($id: String!) { delete_timeline_item(id: $id) { id } }', { id: String(id) }, operation);
+            } catch (error) {
+                if (!error?.graphql && error?.response?.status === 401) throw error;
+                console.warn('[Monday][appointments] timeline item not deleted (may already be gone)', { timelineItemId: id, message: error?.detail || error?.message });
+            }
+        }
+    }
+
+    // Creates one timeline item per contact. Returns the new ids and whether any failed.
+    async function createTimelineItems(user, token, boardId, appointment, operation) {
+        const contactIds = (appointment.attendees || []).map(a => a.id).filter(id => /^\d+$/.test(id));
+        if (contactIds.length === 0 || !appointment.startTimeUtc) return { ids: [], failed: false };
+        let activityId;
+        try {
+            activityId = await resolveActivity(user, token, operation);
+        } catch (error) {
+            if (!error?.graphql && error?.response?.status === 401) throw error;
+            console.warn('[Monday][appointments] custom activity unavailable; no timeline item', { message: error?.detail || error?.message });
+            return { ids: [], failed: true };
+        }
+        const start = moment.utc(appointment.startTimeUtc);
+        const end = start.clone().add(appointment.durationMinutes || 60, 'minutes');
+        const entry = timelineEntry(appointment, appointmentLink(user, boardId, appointment.id));
+        const ids = [];
+        let failed = false;
+        for (const contactId of contactIds) {
+            try {
+                const data = await request(
+                    token,
+                    'mutation ($itemId: ID!, $activityId: String!, $title: String!, $timestamp: ISO8601DateTime!, $summary: String, $content: String, $range: TimelineItemTimeRange) { create_timeline_item(item_id: $itemId, custom_activity_id: $activityId, title: $title, timestamp: $timestamp, summary: $summary, content: $content, time_range: $range) { id } }',
+                    {
+                        itemId: contactId,
+                        activityId,
+                        title: entry.title,
+                        timestamp: start.format('YYYY-MM-DDTHH:mm:ss[Z]'),
+                        summary: entry.summary,
+                        content: entry.content,
+                        range: { start_timestamp: start.format('YYYY-MM-DDTHH:mm:ss[Z]'), end_timestamp: end.format('YYYY-MM-DDTHH:mm:ss[Z]') }
+                    },
+                    operation
+                );
+                const id = data?.create_timeline_item?.id;
+                if (id) ids.push(String(id));
+                else failed = true;
+            } catch (error) {
+                if (!error?.graphql && error?.response?.status === 401) throw error;
+                failed = true;
+                console.warn('[Monday][appointments] timeline item not created', { contactId, appointmentId: appointment.id, message: error?.detail || error?.message });
+            }
+        }
+        return { ids, failed };
+    }
+
+    // Replaces the appointment's timeline items (they cannot be edited) and stores the new ids.
+    // Returns true when the timeline is fully up to date.
+    async function syncTimeline(user, token, boardId, columns, record, operation) {
+        const appointment = mapAppointment(record, columns);
+        await deleteTimelineItems(token, timelineIdsOf(record, columns), operation);
+        const { ids, failed } = await createTimelineItems(user, token, boardId, appointment, operation);
+        if (columns.timeline) {
+            try {
+                await writeValues(token, boardId, appointment.id, columnValues(columns, { timelineIds: ids }), operation);
+            } catch (error) {
+                if (!error?.graphql && error?.response?.status === 401) throw error;
+                console.warn('[Monday][appointments] timeline item ids not stored', { appointmentId: appointment.id, message: error?.detail || error?.message });
+                return false;
+            }
+        }
+        return !failed;
     }
 
     // The appointment board's id. With `create`, the board is created when there is none.
@@ -389,11 +547,15 @@ function createAppointmentInterfaces(helpers) {
             const item = data?.create_item;
             if (!item?.id) return failure('Monday did not create the appointment.', 'danger');
             const appointment = mapAppointment(item, columns);
-            apiLog.logSuccess('Monday', 'createAppointment', { boardId, appointmentId: item.id, contactId: contacts[0].id, start: appointment.startTimeUtc });
+            const timelineOk = await syncTimeline(user, token, boardId, columns, item, 'createAppointment');
+            apiLog.logSuccess('Monday', 'createAppointment', { boardId, appointmentId: item.id, contactId: contacts[0].id, start: appointment.startTimeUtc, timelineOk });
+            const message = `Appointment added to the "${BOARD_NAME}" board.`;
             return {
                 appointmentId: String(item.id),
                 appointment,
-                returnMessage: { message: `Appointment added to the "${BOARD_NAME}" board.`, messageType: 'success', ttl: 3000 }
+                returnMessage: timelineOk
+                    ? { message, messageType: 'success', ttl: 3000 }
+                    : { message: `${message} ${TIMELINE_FAILED_NOTE}`, messageType: 'warning', ttl: 5000 }
             };
         } catch (error) {
             apiLog.logFailure('Monday', 'createAppointment', { status: error?.response?.status ?? null, message: error?.message });
@@ -412,11 +574,20 @@ function createAppointmentInterfaces(helpers) {
             const current = mapAppointment(item, ctx.columns);
             if (current.status === 'cancelled') return failure('This appointment is cancelled in Monday, so it cannot be confirmed.');
             let record = item;
+            let timelineOk = true;
             if (current.status !== 'confirmed') {
                 const columns = await resolveColumns(ctx.token, ctx.boardId, { create: true, operation: 'confirmAppointment' });
                 record = await writeValues(ctx.token, ctx.boardId, appointmentId, columnValues(columns, { status: 'confirmed' }), 'confirmAppointment') || item;
+                // The written record has the old timeline ids and the new status.
+                timelineOk = await syncTimeline(user, ctx.token, ctx.boardId, columns, record, 'confirmAppointment');
             }
-            return { successful: true, appointment: mapAppointment(record, ctx.columns), returnMessage: { message: 'Appointment confirmed.', messageType: 'success', ttl: 3000 } };
+            return {
+                successful: true,
+                appointment: mapAppointment(record, ctx.columns),
+                returnMessage: timelineOk
+                    ? { message: 'Appointment confirmed.', messageType: 'success', ttl: 3000 }
+                    : { message: `Appointment confirmed. ${TIMELINE_FAILED_NOTE}`, messageType: 'warning', ttl: 5000 }
+            };
         } catch (error) {
             return errorResult(error, 'confirm this appointment');
         }
@@ -434,6 +605,7 @@ function createAppointmentInterfaces(helpers) {
             if (mapAppointment(item, ctx.columns).status === 'cancelled') {
                 return { successful: true, appointment: mapAppointment(item, ctx.columns), returnMessage: { message: 'Appointment was already cancelled.', messageType: 'success', ttl: 3000 } };
             }
+            await deleteTimelineItems(ctx.token, timelineIdsOf(item, ctx.columns), 'cancelAppointment');
             await request(ctx.token, 'mutation ($itemId: ID!) { archive_item(item_id: $itemId) { id } }', { itemId: String(appointmentId) }, 'cancelAppointment');
             return {
                 successful: true,
@@ -480,8 +652,12 @@ function createAppointmentInterfaces(helpers) {
             if (Object.keys(change).length === 0) return { appointment: current };
             const columns = await resolveColumns(ctx.token, ctx.boardId, { create: true, operation: 'updateAppointment' });
             console.log('[Monday][updateAppointment] updating', { appointmentId, fields: Object.keys(change), start: change.start });
-            const record = await writeValues(ctx.token, ctx.boardId, appointmentId, columnValues(columns, change), 'updateAppointment');
-            return { appointment: mapAppointment(record || item, columns) };
+            const record = await writeValues(ctx.token, ctx.boardId, appointmentId, columnValues(columns, change), 'updateAppointment') || item;
+            const timelineOk = await syncTimeline(user, ctx.token, ctx.boardId, columns, record, 'updateAppointment');
+            return {
+                appointment: mapAppointment(record, columns),
+                ...(!timelineOk && { returnMessage: { message: `Appointment updated. ${TIMELINE_FAILED_NOTE}`, messageType: 'warning', ttl: 5000 } })
+            };
         } catch (error) {
             return errorResult(error, 'accept this change');
         }
@@ -497,8 +673,10 @@ function withAppointments(mondayModule) {
     return { ...mondayModule, ...createAppointmentInterfaces(helpers) };
 }
 
+// Clears the column and custom-activity caches.
 function clearColumnCache() {
     columnCache.clear();
+    activityCache.clear();
 }
 
 module.exports = {
@@ -507,6 +685,9 @@ module.exports = {
     mapAppointment,
     contactsFrom,
     columnValues,
+    timelineIdsOf,
+    timelineEntry,
+    ACTIVITY_NAME,
     parseRange,
     clearColumnCache,
     BOARD_NAME,
