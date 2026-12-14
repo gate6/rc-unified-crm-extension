@@ -13,7 +13,8 @@ const nock = require('nock');
 const AZ = 'https://api.agencyzoom.com';
 const {
     createAppointmentInterfaces, withAppointments, mapAppointment, contactIds, parseRange,
-    offsetMinutes, zoneName, toAgencyZoomTime, fromAgencyZoomTime, CONFIRMED_PREFIX
+    offsetMinutes, zoneName, toAgencyZoomTime, fromAgencyZoomTime, CONFIRMED_PREFIX,
+    assigneeIdSetting, settingValue
 } = require('../../src/connectors/agencyzoom/appointments');
 
 function makeHelpers(options: { licenseError?: any, tokens?: string[] } = {}) {
@@ -84,6 +85,47 @@ describe('helpers', () => {
         const u = makeUser({ platformAdditionalInfo: { username: 'a', timezoneName: 'Mars/Olympus' } });
         expect(zoneName(u)).toBeNull();
         expect(toAgencyZoomTime('2026-07-15T15:00:00Z', u)).toBe('2026-07-15 10:00:00');
+    });
+
+    test('the agencyTimezone setting wins over the stored RingCentral zone; unknown or blank names are ignored', () => {
+        const pai = { username: 'a', timezoneName: 'America/Phoenix' };
+        expect(zoneName(makeUser({ platformAdditionalInfo: pai, userSettings: { agencyTimezone: { value: 'America/New_York' } } }))).toBe('America/New_York');
+        expect(zoneName(makeUser({ platformAdditionalInfo: pai, dataValues: { userSettings: { agencyTimezone: { value: 'America/Chicago' } } } }))).toBe('America/Chicago');
+        expect(zoneName(makeUser({ platformAdditionalInfo: pai, userSettings: { agencyTimezone: { value: 'Mars/Olympus' } } }))).toBe('America/Phoenix');
+        expect(zoneName(makeUser({ platformAdditionalInfo: pai, userSettings: { agencyTimezone: { value: '  ' } } }))).toBe('America/Phoenix');
+        expect(zoneName(makeUser({ platformAdditionalInfo: pai }))).toBe('America/Phoenix');
+        expect(settingValue({ userSettings: { x: { value: 1 } } }, 'x')).toBe(1);
+        expect(settingValue({}, 'x')).toBeUndefined();
+    });
+
+    test('10:00 IST (04:30Z) with a Phoenix RingCentral zone: Phoenix wall clock without the setting, Ohio with it', () => {
+        const pai = { username: 'a', timezoneName: 'America/Phoenix' };
+        const rcOnly = makeUser({ platformAdditionalInfo: pai });
+        const agency = makeUser({ platformAdditionalInfo: pai, userSettings: { agencyTimezone: { value: 'America/New_York' } } });
+        expect(toAgencyZoomTime('2026-12-15T04:30:00Z', rcOnly)).toBe('2026-12-14 21:30:00');
+        expect(toAgencyZoomTime('2026-12-15T04:30:00Z', agency)).toBe('2026-12-14 23:30:00');
+        expect(fromAgencyZoomTime('2026-12-14 23:30:00', agency).toISOString()).toBe('2026-12-15T04:30:00.000Z');
+        expect(fromAgencyZoomTime('2026-12-14 21:30:00', rcOnly).toISOString()).toBe('2026-12-15T04:30:00.000Z');
+    });
+
+    test('daylight saving follows the agency zone', () => {
+        // Phoenix has no daylight saving; New York does.
+        const agency = makeUser({ platformAdditionalInfo: { username: 'a', timezoneName: 'America/Phoenix' }, userSettings: { agencyTimezone: { value: 'America/New_York' } } });
+        expect(toAgencyZoomTime('2026-07-15T15:00:00Z', agency)).toBe('2026-07-15 11:00:00');
+        expect(toAgencyZoomTime('2026-01-15T15:00:00Z', agency)).toBe('2026-01-15 10:00:00');
+        expect(fromAgencyZoomTime('2026-07-15 11:00:00', agency).toISOString()).toBe('2026-07-15T15:00:00.000Z');
+        expect(fromAgencyZoomTime('2026-01-15 10:00:00', agency).toISOString()).toBe('2026-01-15T15:00:00.000Z');
+    });
+
+    test('assigneeIdSetting reads "177563" and "#177563"; anything else is null', () => {
+        const withId = (value: any) => ({ userSettings: { assigneeId: { value } } });
+        expect(assigneeIdSetting(withId('177563'))).toBe(177563);
+        expect(assigneeIdSetting(withId(' #177563 '))).toBe(177563);
+        expect(assigneeIdSetting(withId(177563))).toBe(177563);
+        expect(assigneeIdSetting(withId('agent'))).toBeNull();
+        expect(assigneeIdSetting(withId('0'))).toBeNull();
+        expect(assigneeIdSetting(withId(''))).toBeNull();
+        expect(assigneeIdSetting({})).toBeNull();
     });
 
     test('maps a task to an appointment', () => {
@@ -230,6 +272,32 @@ describe('createAppointment', () => {
         expect(result.returnMessage.messageType).toBe('success');
     });
 
+    test('with the settings: dueDatetime in the agency zone and the assignee', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        let body: any;
+        nock(AZ).post('/v1/api/tasks', b => { body = b; return true; }).reply(200, { result: true, id: 503 });
+        nock(AZ).get('/v1/api/tasks/503').reply(200, task({ id: 503, taskDateTime: '2026-12-14 23:30:00', assignees: [{ id: 177563 }] }));
+        const user = makeUser({
+            platformAdditionalInfo: { username: 'a', timezoneName: 'America/Phoenix' },
+            userSettings: { agencyTimezone: { value: 'America/New_York' }, assigneeId: { value: '#177563' } }
+        });
+        const result = await api.createAppointment({ user, payload: { title: 'Review', startTimeUtc: '2026-12-15T04:30:00Z', contacts: [{ id: 30928056 }] } });
+        expect(body.dueDatetime).toBe('2026-12-14 23:30:00');
+        expect(body.assigneeId).toBe(177563);
+        expect(body.customerId).toBe(30928056);
+        expect(result.appointment.startTimeUtc).toBe('2026-12-15T04:30:00.000Z');
+    });
+
+    test('without the settings: no assigneeId and the RingCentral-zone dueDatetime as before', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        let body: any;
+        nock(AZ).post('/v1/api/tasks', b => { body = b; return true; }).reply(200, { result: true, id: 504 });
+        nock(AZ).get('/v1/api/tasks/504').reply(200, task({ id: 504 }));
+        await api.createAppointment({ user: makeUser({ platformAdditionalInfo: { username: 'a', timezoneName: 'America/Phoenix' } }), payload: { startTimeUtc: '2026-12-15T04:30:00Z', contacts: [{ id: 77 }] } });
+        expect(body.dueDatetime).toBe('2026-12-14 21:30:00');
+        expect(body).not.toHaveProperty('assigneeId');
+    });
+
     test('defaults: title "Appointment", 60 minutes, no comments', async () => {
         const api = createAppointmentInterfaces(makeHelpers());
         let body: any;
@@ -306,6 +374,27 @@ describe('updateAppointment', () => {
             status: 0
         });
         expect(result.appointment.startTimeUtc).toBe('2026-12-16T16:30:00.000Z');
+    });
+
+    test('keeps an existing assignee, or adds the setting when the task has none', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        const bodies: any[] = [];
+        const user = makeUser({ userSettings: { assigneeId: { value: '177563' } } });
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task());
+        nock(AZ).put('/v1/api/tasks/501', b => { bodies.push(b); return true; }).reply(200, { result: true });
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task({ duration: 30 }));
+        await api.updateAppointment({ user, appointmentId: '501', patchBody: { durationMinutes: 30 } });
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task({ assignees: [] }));
+        nock(AZ).put('/v1/api/tasks/501', b => { bodies.push(b); return true; }).reply(200, { result: true });
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task({ duration: 30 }));
+        await api.updateAppointment({ user, appointmentId: '501', patchBody: { durationMinutes: 30 } });
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task({ assignees: [] }));
+        nock(AZ).put('/v1/api/tasks/501', b => { bodies.push(b); return true; }).reply(200, { result: true });
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task({ duration: 30 }));
+        await api.updateAppointment({ user: makeUser(), appointmentId: '501', patchBody: { durationMinutes: 30 } });
+        expect(bodies[0].assigneeId).toBe(6818);
+        expect(bodies[1].assigneeId).toBe(177563);
+        expect(bodies[2]).not.toHaveProperty('assigneeId');
     });
 
     test('a lead task stays linked to the lead', async () => {

@@ -19,10 +19,17 @@
 // Statuses: AgencyZoom task status 0 open -> scheduled ("[Confirmed] " title prefix -> confirmed),
 // 1 done -> completed, 2 cancelled -> cancelled (not listed). There is no "confirmed" state.
 //
-// Times: dueDatetime is "YYYY-MM-DD HH:mm:ss" with no zone. AgencyZoom reads it in the agency's
-// time zone, which the API does not return, so the RingCentral user's time zone is used for both
-// directions: the zone name stored at login (platformAdditionalInfo.timezoneName, from the
-// manifest's rcTimezoneName; daylight saving handled), else user.timezoneOffset, else UTC.
+// Times: dueDatetime is "YYYY-MM-DD HH:mm:ss" with no zone. AgencyZoom reads it in the AGENCY's
+// time zone, which the API does not return. The zone used for both directions, in order:
+//   1. the "agencyTimezone" user setting (an IANA name such as America/New_York), when known;
+//   2. the RingCentral zone name stored at login (platformAdditionalInfo.timezoneName, from the
+//      manifest's rcTimezoneName) — right only when the user sits in the agency's zone;
+//   3. user.timezoneOffset; 4. UTC.
+// Named zones follow daylight saving.
+//
+// Assignee: the optional "assigneeId" user setting (an AgencyZoom user id, "177563" or "#177563")
+// is sent as assigneeId on create, and on update when the task has no assignee, so the task
+// shows in that user's Tasks and not only on the customer's Activities tab.
 const moment = require('moment-timezone');
 const axios = require('axios');
 const apiLog = require('../shared/apiLogger');
@@ -47,16 +54,31 @@ function failure(message, messageType = 'warning') {
     return { successful: false, returnMessage: { message, messageType, ttl: 5000 } };
 }
 
-// user.timezoneOffset as minutes east of UTC; 0 when unset. Read the way the connector's
-// formatDateTime reads it ('-05:00' as a zone string, a number as moment's utcOffset does:
-// -5 means hours, -300 minutes), so call notes and appointments agree.
-// The stored RingCentral zone name, when moment-timezone knows it; otherwise null.
+// A user setting's value (user.userSettings[id].value), or undefined.
+function settingValue(user, id) {
+    const settings = user?.userSettings || user?.dataValues?.userSettings || {};
+    return settings?.[id]?.value;
+}
+
+// The zone AgencyZoom times are read and written in: the agencyTimezone setting, else the stored
+// RingCentral zone, when moment-timezone knows it; otherwise null (offset / UTC fallback).
 function zoneName(user) {
+    const setting = String(settingValue(user, 'agencyTimezone') ?? '').trim();
+    if (setting && moment.tz.zone(setting)) return setting;
     const pai = user?.platformAdditionalInfo || user?.dataValues?.platformAdditionalInfo || {};
     const name = String(pai.timezoneName || '').trim();
     return name && moment.tz.zone(name) ? name : null;
 }
 
+// The assigneeId setting as a number ("177563" or "#177563"), else null.
+function assigneeIdSetting(user) {
+    const text = String(settingValue(user, 'assigneeId') ?? '').trim().replace(/^#/, '');
+    return /^\d+$/.test(text) && Number(text) > 0 ? Number(text) : null;
+}
+
+// user.timezoneOffset as minutes east of UTC; 0 when unset. Read the way the connector's
+// formatDateTime reads it ('-05:00' as a zone string, a number as moment's utcOffset does:
+// -5 means hours, -300 minutes), so call notes and appointments agree.
 function offsetMinutes(user) {
     const tz = user?.timezoneOffset ?? user?.dataValues?.timezoneOffset;
     if (tz === null || tz === undefined || tz === '') return 0;
@@ -244,7 +266,9 @@ function createAppointmentInterfaces(helpers) {
             ...(start && { dueDatetime: toAgencyZoomTime(start, user) }),
             ...(task.customerId != null && (task.customerType || 'customer') === 'customer' && { customerId: Number(task.customerId) }),
             ...(task.customerId != null && task.customerType === 'lead' && { leadId: Number(task.customerId) }),
-            ...(task.assignees?.[0]?.id && { assigneeId: Number(task.assignees[0].id) }),
+            ...(task.assignees?.[0]?.id
+                ? { assigneeId: Number(task.assignees[0].id) }
+                : (assigneeIdSetting(user) && { assigneeId: assigneeIdSetting(user) })),
             status: Number(task.status) === STATUS_DONE ? STATUS_DONE : STATUS_OPEN,
             ...changes
         };
@@ -329,6 +353,7 @@ function createAppointmentInterfaces(helpers) {
         const durationMinutes = Number(payload?.durationMinutes) > 0 ? Math.round(Number(payload.durationMinutes)) : 60;
         const notes = payload?.summary ?? payload?.description;
         const contactId = ids[0];
+        const assigneeId = assigneeIdSetting(user);
         const body = {
             title: String(payload?.title || '').trim() || 'Appointment',
             dueDatetime: toAgencyZoomTime(startIso, user),
@@ -336,9 +361,11 @@ function createAppointmentInterfaces(helpers) {
             type: 'meeting',
             timeSpecific: true,
             customerId: Number(contactId),
+            ...(assigneeId && { assigneeId }),
             ...(typeof notes === 'string' && notes.trim() && { comments: notes.trim() })
         };
-        console.log('[AgencyZoom][createAppointment] creating task', { contactId, receivedStartTimeUtc: startIso, dueDatetime: body.dueDatetime, durationMinutes });
+        const zone = zoneName(user) || `offset ${offsetMinutes(user)} min`;
+        console.log('[AgencyZoom][createAppointment] creating task', { contactId, receivedStartTimeUtc: startIso, dueDatetime: body.dueDatetime, zone, assigneeId, durationMinutes });
 
         let created;
         try {
@@ -490,6 +517,8 @@ module.exports = {
     parseRange,
     offsetMinutes,
     zoneName,
+    settingValue,
+    assigneeIdSetting,
     toAgencyZoomTime,
     fromAgencyZoomTime,
     CONFIRMED_PREFIX
