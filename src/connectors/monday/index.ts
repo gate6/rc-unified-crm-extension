@@ -2160,4 +2160,5 @@ exports.createMessageLog = createMessageLog;
 exports.updateMessageLog = updateMessageLog;
 exports.getUserList = getUserList;
 exports.getLicenseStatus = getLicenseStatus;
+exports.appointmentHelpers = { validateLicenseOrFail, mondayRequest };
 export { };

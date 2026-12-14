@@ -1614,4 +1614,9 @@ exports.createContact = createContact;
 exports.unAuthorize = unAuthorize;
 exports.upsertCallDisposition = upsertCallDisposition;
 exports.getLicenseStatus = getLicenseStatus
+// Internal helpers for appointments.ts (registered only on the gate6 test connector). Not an
+// App Connect interface, so it doesn't change what the production connector reports.
+exports.appointmentHelpers = {
+    validateLicenseOrFail
+};
 export { };

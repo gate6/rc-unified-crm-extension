@@ -18,11 +18,15 @@ const netsuite = require('./connectors/netsuite');
 const pipedrive = require('./connectors/pipedrive');
 const redtail = require('./connectors/redtail');
 const servicenow = require('./connectors/servicenow');
+// Appointments are on the gate6 test connectors only; production 'servicenow' stays without them.
+const servicenowWithAppointments = require('./connectors/servicenow/appointments').withAppointments(servicenow);
 const serviceTitan = require('./connectors/servicetitan');
 // Appointments are on the gate6 test connectors only; production 'servicetitan' stays without them.
 const serviceTitanWithAppointments = require('./connectors/servicetitan/appointments').withAppointments(serviceTitan);
 const monday = require('./connectors/monday');
 const agencyzoom = require('./connectors/agencyzoom');
+const mondayWithAppointments = require('./connectors/monday/appointments').withAppointments(monday);
+const agencyzoomWithAppointments = require('./connectors/agencyzoom/appointments').withAppointments(agencyzoom);
 // No explicit extension: resolves to extra.ts from source (ts-jest) and to extra.js from the
 // compiled build. Hardcoding ".js" broke every test suite that loads this entry, because only
 // extra.ts exists in src/ after the TypeScript migration.
@@ -52,12 +56,15 @@ connectorRegistry.registerConnector('servicetitan', serviceTitan, require('./con
 connectorRegistry.registerConnector('gate6.servicetitan', serviceTitanWithAppointments, reKeyManifest(require('./connectors/servicetitan/manifest.json'), 'servicetitan', 'gate6.servicetitan'));
 connectorRegistry.registerConnector('gate6.servicetitan1', serviceTitanWithAppointments, reKeyManifest(require('./connectors/servicetitan/manifest.json'), 'servicetitan', 'gate6.servicetitan1'));
 connectorRegistry.registerConnector('servicenow', servicenow, require('./connectors/servicenow/manifest.json'));
-connectorRegistry.registerConnector('gate6.servicenow', servicenow, reKeyManifest(require('./connectors/servicenow/manifest.json'), 'servicenow', 'gate6.servicenow'));
+connectorRegistry.registerConnector('gate6.servicenow', servicenowWithAppointments,reKeyManifest(require('./connectors/servicenow/manifest.json'), 'servicenow', 'gate6.servicenow'));
+connectorRegistry.registerConnector('gate6.servicenowtest', servicenowWithAppointments,reKeyManifest(require('./connectors/servicenow/manifest.json'), 'servicenow', 'gate6.servicenowtest'));
 connectorRegistry.registerConnector('monday', monday, require('./connectors/monday/manifest.json'));
-connectorRegistry.registerConnector('gate6.monday', monday, reKeyManifest(require('./connectors/monday/manifest.json'), 'monday', 'gate6.monday'));
-connectorRegistry.registerConnector('gate6.monday1', monday, reKeyManifest(require('./connectors/monday/manifest.json'), 'monday', 'gate6.monday1'));
+connectorRegistry.registerConnector('gate6.monday', mondayWithAppointments, reKeyManifest(require('./connectors/monday/manifest.json'), 'monday', 'gate6.monday'));
+connectorRegistry.registerConnector('gate6.monday1', mondayWithAppointments, reKeyManifest(require('./connectors/monday/manifest.json'), 'monday', 'gate6.monday1'));
+connectorRegistry.registerConnector('gate6.mondaytest', mondayWithAppointments, reKeyManifest(require('./connectors/monday/manifest.json'), 'monday', 'gate6.mondaytest'));
 connectorRegistry.registerConnector('agencyzoom', agencyzoom, require('./connectors/agencyzoom/manifest.json'));
-connectorRegistry.registerConnector('gate6.agencyzoom', agencyzoom, reKeyManifest(require('./connectors/agencyzoom/manifest.json'), 'agencyzoom', 'gate6.agencyzoom'));
+connectorRegistry.registerConnector('gate6.agencyzoom', agencyzoomWithAppointments, reKeyManifest(require('./connectors/agencyzoom/manifest.json'), 'agencyzoom', 'gate6.agencyzoom'));
+connectorRegistry.registerConnector('gate6.agencyzoomtest', agencyzoomWithAppointments, reKeyManifest(require('./connectors/agencyzoom/manifest.json'), 'agencyzoom', 'gate6.agencyzoomtest'));
 connectorRegistry.registerConnector('vinsolutions', vinsolutions);
 connectorRegistry.registerConnector('proxy', proxyConnector);
 

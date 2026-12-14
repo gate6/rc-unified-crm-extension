@@ -201,7 +201,7 @@ async function getRefreshedAuthToken(user) {
 async function getUserInfo({ hostname, additionalInfo }) {
   // rcAccountId, rcExtensionId, rcUserName, rcUserEmail arrive via the manifest's
   // rcAdditionalSubmission (auto from RC cached data — no user prompt, no framework change).
-  const { username, password, useVertaforeSso, rcAccountId, rcExtensionId, rcUserName, rcUserEmail } = additionalInfo ?? {};
+  const { username, password, useVertaforeSso, rcAccountId, rcExtensionId, rcUserName, rcUserEmail, rcTimezoneName } = additionalInfo ?? {};
 
   if (!hostname || !username || !password) {
     return {
@@ -320,7 +320,10 @@ async function getUserInfo({ hostname, additionalInfo }) {
         platformAdditionalInfo: {
           username,
           password: encode(password),
-          useVertaforeSso: isVertaforeSso(useVertaforeSso)
+          useVertaforeSso: isVertaforeSso(useVertaforeSso),
+          // The RingCentral user's time zone (e.g. "US/Eastern"), from the manifest's rcAdditionalSubmission.
+          // Appointment times are written to AgencyZoom as wall clock in this zone.
+          ...(rcTimezoneName ? { timezoneName: String(rcTimezoneName) } : {})
         }
       },
       returnMessage: { messageType: "success", message: "Successfully connected to AgencyZoom.", ttl: 3000 }
@@ -1178,4 +1181,5 @@ exports.findContactWithName = findContactWithName;
 exports.getLogFormatType = getLogFormatType;
 exports.getRefreshedAuthToken = getRefreshedAuthToken;
 exports.getLicenseStatus = getLicenseStatus
+exports.appointmentHelpers = { validateLicenseOrFail, getRefreshedAuthToken };
 export { };

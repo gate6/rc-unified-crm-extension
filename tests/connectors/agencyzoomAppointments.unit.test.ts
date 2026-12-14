@@ -1,0 +1,419 @@
+/* eslint-disable no-undef */
+/**
+ * AgencyZoom appointments (gate6 test connector only), stored as AgencyZoom meeting tasks.
+ *   - list = open, time-specific tasks in the requested UTC window
+ *   - create = POST /tasks (type meeting, timeSpecific, customerId, wall-clock dueDatetime)
+ *   - update = PUT /tasks/{id} with every field resent; the /status route's { status } is honoured
+ *   - confirm = "[Confirmed] " title prefix; cancel = DELETE /tasks/{id}
+ *   - an expired JWT (401) logs in again once
+ *   - production 'agencyzoom' does not expose any appointment interface
+ */
+const nock = require('nock');
+
+const AZ = 'https://api.agencyzoom.com';
+const {
+    createAppointmentInterfaces, withAppointments, mapAppointment, contactIds, parseRange,
+    offsetMinutes, zoneName, toAgencyZoomTime, fromAgencyZoomTime, CONFIRMED_PREFIX
+} = require('../../src/connectors/agencyzoom/appointments');
+
+function makeHelpers(options: { licenseError?: any, tokens?: string[] } = {}) {
+    const tokens = [...(options.tokens ?? ['jwt-1'])];
+    return {
+        validateLicenseOrFail: jest.fn(async () => options.licenseError ?? null),
+        getRefreshedAuthToken: jest.fn(async (u: any) => {
+            if (u.accessToken) return u.accessToken;
+            u.accessToken = tokens.shift() ?? 'jwt-x';
+            return u.accessToken;
+        })
+    };
+}
+
+// UTC-5 user: 15:00Z is 10:00 local.
+const makeUser = (overrides: Record<string, any> = {}) => ({ accessToken: 'jwt-1', timezoneOffset: '-05:00', platformAdditionalInfo: { username: 'agent@x.test' }, ...overrides });
+
+const task = (overrides: Record<string, any> = {}) => ({
+    id: 501,
+    title: 'Policy review',
+    status: 0,
+    taskDateTime: '2026-12-15 10:00:00',
+    dueDate: '2026-12-15',
+    duration: 45,
+    comments: 'Bring renewal docs',
+    timeSpecific: true,
+    customerName: 'Jane Doe',
+    customerId: 77,
+    customerType: 'customer',
+    assignees: [{ id: 6818, firstname: 'A', lastname: 'Agent' }],
+    ...overrides
+});
+
+beforeAll(() => nock.disableNetConnect());
+afterEach(() => nock.cleanAll());
+afterAll(() => nock.enableNetConnect());
+
+describe('helpers', () => {
+    test('reads the user offset the way formatDateTime does', () => {
+        expect(offsetMinutes({ timezoneOffset: '-05:00' })).toBe(-300);
+        expect(offsetMinutes({ timezoneOffset: '+05:30' })).toBe(330);
+        expect(offsetMinutes({ timezoneOffset: -300 })).toBe(-300);
+        expect(offsetMinutes({ timezoneOffset: '-5' })).toBe(-300);
+        expect(offsetMinutes({})).toBe(0);
+        expect(offsetMinutes({ timezoneOffset: 'nonsense' })).toBe(0);
+    });
+
+    test('converts between UTC and AgencyZoom wall clock', () => {
+        const u = makeUser();
+        expect(toAgencyZoomTime('2026-12-15T15:00:00Z', u)).toBe('2026-12-15 10:00:00');
+        expect(fromAgencyZoomTime('2026-12-15 10:00:00', u).toISOString()).toBe('2026-12-15T15:00:00.000Z');
+        expect(fromAgencyZoomTime('2026-12-15T10:00:00-05:00', u).toISOString()).toBe('2026-12-15T15:00:00.000Z');
+        expect(fromAgencyZoomTime('2026-12-15', u)).toBeNull();
+        expect(fromAgencyZoomTime('', u)).toBeNull();
+    });
+
+    test('the zone name stored at login wins, with daylight saving', () => {
+        const u = makeUser({ timezoneOffset: '+05:30', platformAdditionalInfo: { username: 'a', timezoneName: 'US/Eastern' } });
+        expect(zoneName(u)).toBe('US/Eastern');
+        // Winter: UTC-5. Summer: UTC-4.
+        expect(toAgencyZoomTime('2026-12-15T15:00:00Z', u)).toBe('2026-12-15 10:00:00');
+        expect(toAgencyZoomTime('2026-07-15T15:00:00Z', u)).toBe('2026-07-15 11:00:00');
+        expect(fromAgencyZoomTime('2026-07-15 11:00:00', u).toISOString()).toBe('2026-07-15T15:00:00.000Z');
+        expect(fromAgencyZoomTime('2026-12-15', u)).toBeNull();
+    });
+
+    test('an unknown zone name falls back to the offset', () => {
+        const u = makeUser({ platformAdditionalInfo: { username: 'a', timezoneName: 'Mars/Olympus' } });
+        expect(zoneName(u)).toBeNull();
+        expect(toAgencyZoomTime('2026-07-15T15:00:00Z', u)).toBe('2026-07-15 10:00:00');
+    });
+
+    test('maps a task to an appointment', () => {
+        expect(mapAppointment(task(), makeUser())).toEqual({
+            id: '501',
+            thirdPartyAppointmentId: '501',
+            title: 'Policy review',
+            description: 'Bring renewal docs',
+            notes: 'Bring renewal docs',
+            participantName: 'Jane Doe',
+            startTimeUtc: '2026-12-15T15:00:00.000Z',
+            durationMinutes: 45,
+            status: 'scheduled',
+            agencyZoomStatus: 0,
+            contactId: '77',
+            contactType: 'customer',
+            attendees: [{ id: '77', name: 'Jane Doe', type: 'Contact' }]
+        });
+    });
+
+    test('maps statuses: confirmed prefix, done, cancelled', () => {
+        const u = makeUser();
+        const confirmed = mapAppointment(task({ title: `${CONFIRMED_PREFIX}Policy review` }), u);
+        expect(confirmed.status).toBe('confirmed');
+        expect(confirmed.title).toBe('Policy review');
+        expect(mapAppointment(task({ status: 1 }), u).status).toBe('completed');
+        expect(mapAppointment(task({ status: 2 }), u).status).toBe('cancelled');
+    });
+
+    test('takes numeric customer ids from the payload', () => {
+        expect(contactIds({ contacts: [{ id: 77 }, { id: 'createNewContact' }, { id: '78' }, { id: 77 }] })).toEqual(['77', '78']);
+        expect(contactIds({ contactId: '9' })).toEqual(['9']);
+        expect(contactIds({})).toEqual([]);
+    });
+
+    test('parses named ranges', () => {
+        expect(parseRange('upcoming')).toHaveProperty('startDate');
+        expect(parseRange('{"startDate":"2026-12-01","endDate":"2026-12-02"}')).toEqual({ startDate: '2026-12-01', endDate: '2026-12-02' });
+        expect(parseRange('bogus')).toBeNull();
+    });
+});
+
+describe('registration', () => {
+    test('withAppointments needs appointmentHelpers', () => {
+        expect(() => withAppointments({})).toThrow(/appointmentHelpers/);
+        const wrapped = withAppointments({ findContact: 'kept', appointmentHelpers: makeHelpers() });
+        expect(wrapped.findContact).toBe('kept');
+        expect(typeof wrapped.createAppointment).toBe('function');
+    });
+
+    test('the AgencyZoom connector exports the helpers but no appointment interface', () => {
+        const agencyzoom = require('../../src/connectors/agencyzoom');
+        expect(typeof agencyzoom.appointmentHelpers.validateLicenseOrFail).toBe('function');
+        expect(typeof agencyzoom.appointmentHelpers.getRefreshedAuthToken).toBe('function');
+        expect(agencyzoom.createAppointment).toBeUndefined();
+        expect(agencyzoom.listAppointments).toBeUndefined();
+    });
+});
+
+describe('listAppointments', () => {
+    test('lists open time-specific tasks in the window, sorted, and skips the rest', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        let body: any;
+        nock(AZ).post('/v1/api/tasks/list', b => { body = b; return true; })
+            .matchHeader('authorization', 'Bearer jwt-1')
+            .reply(200, {
+                totalCount: 5,
+                tasks: [
+                    task({ id: 2, taskDateTime: '2026-12-16 09:00:00' }),
+                    task({ id: 1 }),
+                    task({ id: 3, timeSpecific: false }),
+                    task({ id: 4, status: 2 }),
+                    task({ id: 5, taskDateTime: '2027-02-01 09:00:00' })
+                ]
+            });
+        const result = await api.listAppointments({ user: makeUser(), range: { startDate: '2026-12-15', endDate: '2026-12-20' } });
+        expect(body).toEqual({ page: 0, pageSize: 200, status: 0 });
+        expect(result.appointments.map((a: any) => a.id)).toEqual(['1', '2']);
+    });
+
+    test('pages until totalCount is reached', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        const page0 = Array.from({ length: 200 }, (_, i) => task({ id: 1000 + i }));
+        nock(AZ).post('/v1/api/tasks/list', b => b.page === 0).reply(200, { totalCount: 201, tasks: page0 });
+        nock(AZ).post('/v1/api/tasks/list', b => b.page === 1).reply(200, { totalCount: 201, tasks: [task({ id: 9 })] });
+        const result = await api.listAppointments({ user: makeUser(), range: { startDate: '2026-12-15', endDate: '2026-12-15' } });
+        expect(result.appointments).toHaveLength(201);
+        expect(nock.isDone()).toBe(true);
+    });
+
+    test('logs in again once when the token has expired', async () => {
+        const helpers = makeHelpers({ tokens: ['jwt-2'] });
+        const api = createAppointmentInterfaces(helpers);
+        const u = makeUser();
+        nock(AZ).post('/v1/api/tasks/list').matchHeader('authorization', 'Bearer jwt-1').reply(401, { error: 'expired' });
+        nock(AZ).post('/v1/api/tasks/list').matchHeader('authorization', 'Bearer jwt-2').reply(200, { totalCount: 1, tasks: [task()] });
+        const result = await api.listAppointments({ user: u, range: { startDate: '2026-12-15', endDate: '2026-12-15' } });
+        expect(result.appointments).toHaveLength(1);
+        expect(u.accessToken).toBe('jwt-2');
+    });
+
+    test('a second 401 goes to core', async () => {
+        const api = createAppointmentInterfaces(makeHelpers({ tokens: ['jwt-2'] }));
+        nock(AZ).post('/v1/api/tasks/list').times(2).reply(401, { error: 'expired' });
+        await expect(api.listAppointments({ user: makeUser(), range: 'upcoming' })).rejects.toMatchObject({ response: { status: 401 } });
+    });
+
+    test('a 400 is shown with AgencyZoom\'s wording', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        nock(AZ).post('/v1/api/tasks/list').reply(400, { error: 'Bad filter', fieldErrors: [{ field: 'page', message: 'invalid' }] });
+        const result = await api.listAppointments({ user: makeUser(), range: 'upcoming' });
+        expect(result.successful).toBe(false);
+        expect(result.returnMessage.message).toBe('AgencyZoom could not list appointments (HTTP 400: Bad filter; page: invalid).');
+    });
+
+    test('returns the license error without calling AgencyZoom', async () => {
+        const licenseError = { successful: false, returnMessage: { message: 'No license' } };
+        const api = createAppointmentInterfaces(makeHelpers({ licenseError }));
+        expect(await api.listAppointments({ user: makeUser(), range: 'upcoming' })).toBe(licenseError);
+    });
+});
+
+describe('createAppointment', () => {
+    test('creates a meeting task in the user\'s wall clock and reads it back', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        let body: any;
+        nock(AZ).post('/v1/api/tasks', b => { body = b; return true; }).reply(200, { result: true, id: 501 });
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task());
+        const result = await api.createAppointment({
+            user: makeUser(),
+            payload: { title: ' Policy review ', startTimeUtc: '2026-12-15T15:00:00Z', durationMinutes: 45, summary: 'Bring renewal docs', contacts: [{ id: 77, name: 'Jane Doe' }] }
+        });
+        expect(body).toEqual({
+            title: 'Policy review',
+            dueDatetime: '2026-12-15 10:00:00',
+            duration: 45,
+            type: 'meeting',
+            timeSpecific: true,
+            customerId: 77,
+            comments: 'Bring renewal docs'
+        });
+        expect(result.appointmentId).toBe('501');
+        expect(result.appointment.startTimeUtc).toBe('2026-12-15T15:00:00.000Z');
+        expect(result.returnMessage.messageType).toBe('success');
+    });
+
+    test('defaults: title "Appointment", 60 minutes, no comments', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        let body: any;
+        nock(AZ).post('/v1/api/tasks', b => { body = b; return true; }).reply(200, { id: 502 });
+        nock(AZ).get('/v1/api/tasks/502').reply(500);
+        const result = await api.createAppointment({ user: makeUser({ timezoneOffset: null }), payload: { startTimeUtc: '2026-12-15T15:00:00Z', contactId: '77' } });
+        expect(body.title).toBe('Appointment');
+        expect(body.duration).toBe(60);
+        expect(body.dueDatetime).toBe('2026-12-15 15:00:00');
+        expect(body).not.toHaveProperty('comments');
+        // The read-back failed, so the appointment comes from the request.
+        expect(result.appointment.startTimeUtc).toBe('2026-12-15T15:00:00.000Z');
+    });
+
+    test('needs a customer and a start time', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        expect((await api.createAppointment({ user: makeUser(), payload: { startTimeUtc: '2026-12-15T15:00:00Z' } })).returnMessage.message)
+            .toBe('Please add the AgencyZoom customer this appointment is for.');
+        expect((await api.createAppointment({ user: makeUser(), payload: { contacts: [{ id: 77 }] } })).returnMessage.message)
+            .toBe('Please choose a start time for the appointment.');
+    });
+
+    test('shows AgencyZoom\'s refusal', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        nock(AZ).post('/v1/api/tasks').reply(400, { error: 'Customer not found' });
+        const result = await api.createAppointment({ user: makeUser(), payload: { startTimeUtc: '2026-12-15T15:00:00Z', contacts: [{ id: 77 }] } });
+        expect(result.returnMessage.message).toBe('AgencyZoom did not accept this appointment: Customer not found.');
+    });
+
+    test('a reply without an id is a failure', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        nock(AZ).post('/v1/api/tasks').reply(200, { result: false, message: 'Not allowed' });
+        const result = await api.createAppointment({ user: makeUser(), payload: { startTimeUtc: '2026-12-15T15:00:00Z', contacts: [{ id: 77 }] } });
+        expect(result.successful).toBe(false);
+        expect(result.returnMessage.message).toBe('AgencyZoom did not create the appointment: Not allowed.');
+    });
+});
+
+describe('refreshAppointment', () => {
+    test('returns the mapped task', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task());
+        expect((await api.refreshAppointment({ user: makeUser(), appointmentId: '501' })).appointment.id).toBe('501');
+    });
+
+    test('a missing task says so', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        nock(AZ).get('/v1/api/tasks/501').reply(404, {});
+        expect((await api.refreshAppointment({ user: makeUser(), appointmentId: '501' })).returnMessage.message).toBe('This appointment no longer exists in AgencyZoom.');
+        expect((await api.refreshAppointment({ user: makeUser(), appointmentId: 'abc' })).returnMessage.message).toBe('This appointment no longer exists in AgencyZoom.');
+    });
+});
+
+describe('updateAppointment', () => {
+    test('resends every field with the new time, duration, title and notes', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        let body: any;
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task());
+        nock(AZ).put('/v1/api/tasks/501', b => { body = b; return true; }).reply(200, { result: true, id: 501 });
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task({ taskDateTime: '2026-12-16 11:30:00', duration: 30, title: 'Renewal call', comments: 'New notes' }));
+        const result = await api.updateAppointment({
+            user: makeUser(), appointmentId: '501',
+            patchBody: { startTimeUtc: '2026-12-16T16:30:00Z', durationMinutes: 30, title: 'Renewal call', summary: 'New notes' }
+        });
+        expect(body).toEqual({
+            title: 'Renewal call',
+            comments: 'New notes',
+            duration: 30,
+            type: 'meeting',
+            timeSpecific: true,
+            dueDatetime: '2026-12-16 11:30:00',
+            customerId: 77,
+            assigneeId: 6818,
+            status: 0
+        });
+        expect(result.appointment.startTimeUtc).toBe('2026-12-16T16:30:00.000Z');
+    });
+
+    test('a lead task stays linked to the lead', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        let body: any;
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task({ customerType: 'lead' }));
+        nock(AZ).put('/v1/api/tasks/501', b => { body = b; return true; }).reply(200, { result: true });
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task({ customerType: 'lead', duration: 90 }));
+        await api.updateAppointment({ user: makeUser(), appointmentId: '501', patchBody: { durationMinutes: 90 } });
+        expect(body.leadId).toBe(77);
+        expect(body).not.toHaveProperty('customerId');
+    });
+
+    test('nothing changed: no PUT', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task());
+        const result = await api.updateAppointment({ user: makeUser(), appointmentId: '501', patchBody: { startTimeUtc: '2026-12-15T15:00:00Z', title: 'Policy review', summary: 'Bring renewal docs' } });
+        expect(result.appointment.id).toBe('501');
+        expect(nock.isDone()).toBe(true);
+    });
+
+    test('a confirmed title keeps its prefix; status scheduled removes it', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        const bodies: any[] = [];
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task({ title: `${CONFIRMED_PREFIX}Policy review` }));
+        nock(AZ).put('/v1/api/tasks/501', b => { bodies.push(b); return true; }).reply(200, { result: true });
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task());
+        await api.updateAppointment({ user: makeUser(), appointmentId: '501', patchBody: { title: 'Annual review' } });
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task({ title: `${CONFIRMED_PREFIX}Policy review` }));
+        nock(AZ).put('/v1/api/tasks/501', b => { bodies.push(b); return true; }).reply(200, { result: true });
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task());
+        await api.updateAppointment({ user: makeUser(), appointmentId: '501', patchBody: { status: 'scheduled' } });
+        expect(bodies[0].title).toBe(`${CONFIRMED_PREFIX}Annual review`);
+        expect(bodies[1].title).toBe('Policy review');
+    });
+
+    test('status cancelled and confirmed are routed', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task());
+        nock(AZ).delete('/v1/api/tasks/501').reply(200, { result: true });
+        expect((await api.updateAppointment({ user: makeUser(), appointmentId: '501', patchBody: { status: 'canceled' } })).returnMessage.message)
+            .toBe('Appointment cancelled and removed from AgencyZoom.');
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task());
+        nock(AZ).put('/v1/api/tasks/501').reply(200, { result: true });
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task({ title: `${CONFIRMED_PREFIX}Policy review` }));
+        expect((await api.updateAppointment({ user: makeUser(), appointmentId: '501', patchBody: { status: 'confirmed' } })).appointment.status).toBe('confirmed');
+    });
+
+    test('a missing task says so', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        nock(AZ).get('/v1/api/tasks/501').reply(400, { error: 'Task not found' });
+        expect((await api.updateAppointment({ user: makeUser(), appointmentId: '501', patchBody: { title: 'x' } })).returnMessage.message).toBe('This appointment no longer exists in AgencyZoom.');
+    });
+});
+
+describe('confirmAppointment', () => {
+    test('adds the prefix once', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        let body: any;
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task());
+        nock(AZ).put('/v1/api/tasks/501', b => { body = b; return true; }).reply(200, { result: true });
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task({ title: `${CONFIRMED_PREFIX}Policy review` }));
+        const result = await api.confirmAppointment({ user: makeUser(), appointmentId: '501' });
+        expect(body.title).toBe(`${CONFIRMED_PREFIX}Policy review`);
+        expect(result.returnMessage.message).toBe('Appointment confirmed.');
+
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task({ title: `${CONFIRMED_PREFIX}Policy review` }));
+        expect((await api.confirmAppointment({ user: makeUser(), appointmentId: '501' })).appointment.status).toBe('confirmed');
+        expect(nock.isDone()).toBe(true);
+    });
+
+    test('refuses a cancelled task', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task({ status: 2 }));
+        expect((await api.confirmAppointment({ user: makeUser(), appointmentId: '501' })).successful).toBe(false);
+    });
+});
+
+describe('cancelAppointment', () => {
+    test('deletes the task', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task());
+        nock(AZ).delete('/v1/api/tasks/501').reply(200, { result: true });
+        const result = await api.cancelAppointment({ user: makeUser(), appointmentId: '501' });
+        expect(result.successful).toBe(true);
+        expect(nock.isDone()).toBe(true);
+    });
+
+    test('already gone or already cancelled is a success without a delete', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        nock(AZ).get('/v1/api/tasks/501').reply(404);
+        expect((await api.cancelAppointment({ user: makeUser(), appointmentId: '501' })).returnMessage.message).toBe('Appointment was already removed from AgencyZoom.');
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task({ status: 2 }));
+        expect((await api.cancelAppointment({ user: makeUser(), appointmentId: '501' })).returnMessage.message).toBe('Appointment was already cancelled.');
+    });
+
+    test('a refused delete is reported, never as success', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task());
+        nock(AZ).delete('/v1/api/tasks/501').reply(403, { error: 'Not permitted' });
+        const result = await api.cancelAppointment({ user: makeUser(), appointmentId: '501' });
+        expect(result.successful).toBe(false);
+        expect(result.returnMessage.message).toBe('AgencyZoom did not cancel this appointment: Not permitted.');
+
+        nock(AZ).get('/v1/api/tasks/501').reply(200, task());
+        nock(AZ).delete('/v1/api/tasks/501').reply(200, { result: false, message: 'Locked' });
+        expect((await api.cancelAppointment({ user: makeUser(), appointmentId: '501' })).successful).toBe(false);
+    });
+});
+
+export {};
