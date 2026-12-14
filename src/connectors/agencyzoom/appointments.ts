@@ -16,6 +16,13 @@
 // is filtered by the task's date/time here. Only time-specific tasks are appointments; to-dos
 // without a time are left out. A Task does not return its `type`, so any time-specific task counts.
 //
+// Whose tasks are listed: the task list returns every task in the agency (shared by all its users)
+// and a Task has no type, so the list keeps only this user's appointments:
+//   - tasks App Connect created for this user (ids kept, newest first, max 500, in
+//     platformAdditionalInfo.appointmentTaskIds), and
+//   - when the "assigneeId" setting is set, tasks assigned to that AgencyZoom user.
+// With neither, the list is empty. Reads and changes by id are not filtered.
+//
 // Statuses: AgencyZoom task status 0 open -> scheduled ("[Confirmed] " title prefix -> confirmed),
 // 1 done -> completed, 2 cancelled -> cancelled (not listed). There is no "confirmed" state.
 //
@@ -49,6 +56,7 @@ const STATUS_OPEN = 0;
 const STATUS_DONE = 1;
 const STATUS_CANCELLED = 2;
 const GONE_MESSAGE = 'This appointment no longer exists in AgencyZoom.';
+const MAX_STORED_TASK_IDS = 500;
 
 function failure(message, messageType = 'warning') {
     return { successful: false, returnMessage: { message, messageType, ttl: 5000 } };
@@ -74,6 +82,40 @@ function zoneName(user) {
 function assigneeIdSetting(user) {
     const text = String(settingValue(user, 'assigneeId') ?? '').trim().replace(/^#/, '');
     return /^\d+$/.test(text) && Number(text) > 0 ? Number(text) : null;
+}
+
+function userPai(user) {
+    return user?.platformAdditionalInfo || user?.dataValues?.platformAdditionalInfo || {};
+}
+
+// The ids of tasks App Connect created for this user, newest first.
+function storedTaskIds(user) {
+    const ids = userPai(user).appointmentTaskIds;
+    return Array.isArray(ids) ? ids.map(id => String(id)).filter(id => /^\d+$/.test(id)) : [];
+}
+
+// Adds a created task id to the user's list (newest first, capped). A failed save is logged only.
+async function rememberTaskId(user, taskId) {
+    if (typeof user?.update !== 'function') return;
+    const id = String(taskId);
+    const pai = userPai(user);
+    const appointmentTaskIds = [id, ...storedTaskIds(user).filter(existing => existing !== id)].slice(0, MAX_STORED_TASK_IDS);
+    try {
+        await user.update({ platformAdditionalInfo: { ...pai, appointmentTaskIds } });
+        if (typeof user.changed === 'function') {
+            user.changed('platformAdditionalInfo', true);
+            if (typeof user.save === 'function') await user.save();
+        }
+    } catch (error) {
+        console.warn('[AgencyZoom][appointments] could not store the appointment task id:', error?.message);
+    }
+}
+
+// Whether a task is one of this user's appointments (created through App Connect, or assigned
+// to the assigneeId setting).
+function isMine(task, ownIds, assigneeId) {
+    if (ownIds.has(String(task?.id))) return true;
+    return !!assigneeId && (task?.assignees || []).some(a => Number(a?.id ?? a) === assigneeId);
 }
 
 // user.timezoneOffset as minutes east of UTC; 0 when unset. Read the way the connector's
@@ -286,6 +328,13 @@ function createAppointmentInterfaces(helpers) {
         if (licenseError) return licenseError;
         apiLog.logStart('AgencyZoom', 'listAppointments', { range: rawRange });
         const { from, to } = rangeWindow(rawRange);
+        const ownIds = new Set(storedTaskIds(user));
+        const assigneeId = assigneeIdSetting(user);
+        if (ownIds.size === 0 && !assigneeId) {
+            // Nothing identifies this user's tasks; never show the whole agency's tasks.
+            apiLog.logSuccess('AgencyZoom', 'listAppointments', { count: 0, scanned: 0, reason: 'no stored appointment ids and no assigneeId setting' });
+            return { appointments: [] };
+        }
 
         const tasks = [];
         try {
@@ -309,7 +358,8 @@ function createAppointmentInterfaces(helpers) {
             return failure(`AgencyZoom could not list appointments (HTTP ${status}${detail ? `: ${detail}` : ''}).`, 'danger');
         }
 
-        const appointments = tasks
+        const mine = tasks.filter(task => isMine(task, ownIds, assigneeId));
+        const appointments = mine
             .filter(task => task?.timeSpecific !== false && Number(task?.status) !== STATUS_CANCELLED)
             .map(task => mapAppointment(task, user))
             .filter(a => {
@@ -319,7 +369,7 @@ function createAppointmentInterfaces(helpers) {
             })
             .sort((a, b) => moment.utc(a.startTimeUtc).valueOf() - moment.utc(b.startTimeUtc).valueOf());
 
-        apiLog.logSuccess('AgencyZoom', 'listAppointments', { count: appointments.length, scanned: tasks.length });
+        apiLog.logSuccess('AgencyZoom', 'listAppointments', { count: appointments.length, scanned: tasks.length, mine: mine.length, storedIds: ownIds.size, assigneeId });
         return { appointments };
     }
 
@@ -382,6 +432,7 @@ function createAppointmentInterfaces(helpers) {
         }
 
         const taskId = String(created.id);
+        await rememberTaskId(user, taskId);
         let task;
         try {
             task = await getTask(user, taskId, 'createAppointment');
@@ -519,6 +570,9 @@ module.exports = {
     zoneName,
     settingValue,
     assigneeIdSetting,
+    storedTaskIds,
+    isMine,
+    MAX_STORED_TASK_IDS,
     toAgencyZoomTime,
     fromAgencyZoomTime,
     CONFIRMED_PREFIX

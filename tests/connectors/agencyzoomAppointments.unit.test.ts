@@ -31,6 +31,8 @@ function makeHelpers(options: { licenseError?: any, tokens?: string[] } = {}) {
 
 // UTC-5 user: 15:00Z is 10:00 local.
 const makeUser = (overrides: Record<string, any> = {}) => ({ accessToken: 'jwt-1', timezoneOffset: '-05:00', platformAdditionalInfo: { username: 'agent@x.test' }, ...overrides });
+// A user whose stored App Connect task ids are `ids`.
+const listUser = (ids: string[], overrides: Record<string, any> = {}) => makeUser({ platformAdditionalInfo: { username: 'agent@x.test', appointmentTaskIds: ids }, ...overrides });
 
 const task = (overrides: Record<string, any> = {}) => ({
     id: 501,
@@ -198,12 +200,53 @@ describe('listAppointments', () => {
                     task({ id: 1 }),
                     task({ id: 3, timeSpecific: false }),
                     task({ id: 4, status: 2 }),
-                    task({ id: 5, taskDateTime: '2027-02-01 09:00:00' })
+                    task({ id: 5, taskDateTime: '2027-02-01 09:00:00' }),
+                    // Another user's time-specific task in the window: not ours.
+                    task({ id: 6, title: 'Gail Call', assignees: [{ id: 999 }] })
                 ]
             });
-        const result = await api.listAppointments({ user: makeUser(), range: { startDate: '2026-12-15', endDate: '2026-12-20' } });
+        const result = await api.listAppointments({ user: listUser(['1', '2', '3', '4', '5']), range: { startDate: '2026-12-15', endDate: '2026-12-20' } });
         expect(body).toEqual({ page: 0, pageSize: 200, status: 0 });
         expect(result.appointments.map((a: any) => a.id)).toEqual(['1', '2']);
+    });
+
+    const agencyTasks = () => [
+        task({ id: 11, title: 'Created by App Connect', assignees: [{ id: 999 }] }),
+        task({ id: 12, title: 'Assigned to me', assignees: [{ id: 177563 }] }),
+        task({ id: 13, title: 'ToDo', assignees: [{ id: 999 }] }),
+        task({ id: 14, title: 'Gail Test', assignees: [] }),
+        task({ id: 15, title: 'Mine but untimed', timeSpecific: false, assignees: [{ id: 177563 }] }),
+        task({ id: 16, title: 'Mine but cancelled', status: 2, assignees: [{ id: 177563 }] })
+    ];
+    const oneDay = { startDate: '2026-12-15', endDate: '2026-12-15' };
+
+    test('without the assignee setting, only tasks App Connect created are listed', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        nock(AZ).post('/v1/api/tasks/list').reply(200, { totalCount: 6, tasks: agencyTasks() });
+        const result = await api.listAppointments({ user: listUser(['11']), range: oneDay });
+        expect(result.appointments.map((a: any) => a.id)).toEqual(['11']);
+    });
+
+    test('with the assignee setting, tasks assigned to that user are listed too; others are not', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        nock(AZ).post('/v1/api/tasks/list').reply(200, { totalCount: 6, tasks: agencyTasks() });
+        const result = await api.listAppointments({ user: listUser(['11'], { userSettings: { assigneeId: { value: '#177563' } } }), range: oneDay });
+        expect(result.appointments.map((a: any) => a.id).sort()).toEqual(['11', '12']);
+    });
+
+    test('the assignee setting alone is enough', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        nock(AZ).post('/v1/api/tasks/list').reply(200, { totalCount: 6, tasks: agencyTasks() });
+        const result = await api.listAppointments({ user: makeUser({ userSettings: { assigneeId: { value: '177563' } } }), range: oneDay });
+        expect(result.appointments.map((a: any) => a.id)).toEqual(['12']);
+    });
+
+    test('no stored ids and no assignee setting: an empty list, without asking AgencyZoom', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        const scope = nock(AZ).post('/v1/api/tasks/list').reply(200, { totalCount: 6, tasks: agencyTasks() });
+        expect(await api.listAppointments({ user: makeUser(), range: oneDay })).toEqual({ appointments: [] });
+        expect(await api.listAppointments({ user: listUser([]), range: oneDay })).toEqual({ appointments: [] });
+        expect(scope.isDone()).toBe(false);
     });
 
     test('pages until totalCount is reached', async () => {
@@ -211,7 +254,7 @@ describe('listAppointments', () => {
         const page0 = Array.from({ length: 200 }, (_, i) => task({ id: 1000 + i }));
         nock(AZ).post('/v1/api/tasks/list', b => b.page === 0).reply(200, { totalCount: 201, tasks: page0 });
         nock(AZ).post('/v1/api/tasks/list', b => b.page === 1).reply(200, { totalCount: 201, tasks: [task({ id: 9 })] });
-        const result = await api.listAppointments({ user: makeUser(), range: { startDate: '2026-12-15', endDate: '2026-12-15' } });
+        const result = await api.listAppointments({ user: makeUser({ userSettings: { assigneeId: { value: '6818' } } }), range: { startDate: '2026-12-15', endDate: '2026-12-15' } });
         expect(result.appointments).toHaveLength(201);
         expect(nock.isDone()).toBe(true);
     });
@@ -219,7 +262,7 @@ describe('listAppointments', () => {
     test('logs in again once when the token has expired', async () => {
         const helpers = makeHelpers({ tokens: ['jwt-2'] });
         const api = createAppointmentInterfaces(helpers);
-        const u = makeUser();
+        const u = listUser(['501']);
         nock(AZ).post('/v1/api/tasks/list').matchHeader('authorization', 'Bearer jwt-1').reply(401, { error: 'expired' });
         nock(AZ).post('/v1/api/tasks/list').matchHeader('authorization', 'Bearer jwt-2').reply(200, { totalCount: 1, tasks: [task()] });
         const result = await api.listAppointments({ user: u, range: { startDate: '2026-12-15', endDate: '2026-12-15' } });
@@ -230,13 +273,13 @@ describe('listAppointments', () => {
     test('a second 401 goes to core', async () => {
         const api = createAppointmentInterfaces(makeHelpers({ tokens: ['jwt-2'] }));
         nock(AZ).post('/v1/api/tasks/list').times(2).reply(401, { error: 'expired' });
-        await expect(api.listAppointments({ user: makeUser(), range: 'upcoming' })).rejects.toMatchObject({ response: { status: 401 } });
+        await expect(api.listAppointments({ user: listUser(['501']), range: 'upcoming' })).rejects.toMatchObject({ response: { status: 401 } });
     });
 
     test('a 400 is shown with AgencyZoom\'s wording', async () => {
         const api = createAppointmentInterfaces(makeHelpers());
         nock(AZ).post('/v1/api/tasks/list').reply(400, { error: 'Bad filter', fieldErrors: [{ field: 'page', message: 'invalid' }] });
-        const result = await api.listAppointments({ user: makeUser(), range: 'upcoming' });
+        const result = await api.listAppointments({ user: listUser(['501']), range: 'upcoming' });
         expect(result.successful).toBe(false);
         expect(result.returnMessage.message).toBe('AgencyZoom could not list appointments (HTTP 400: Bad filter; page: invalid).');
     });
@@ -296,6 +339,41 @@ describe('createAppointment', () => {
         await api.createAppointment({ user: makeUser({ platformAdditionalInfo: { username: 'a', timezoneName: 'America/Phoenix' } }), payload: { startTimeUtc: '2026-12-15T04:30:00Z', contacts: [{ id: 77 }] } });
         expect(body.dueDatetime).toBe('2026-12-14 21:30:00');
         expect(body).not.toHaveProperty('assigneeId');
+    });
+
+    test('stores the new task id first in appointmentTaskIds, capped at 500', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        nock(AZ).post('/v1/api/tasks').reply(200, { result: true, id: 9001 });
+        nock(AZ).get('/v1/api/tasks/9001').reply(200, task({ id: 9001 }));
+        const existing = Array.from({ length: 500 }, (_, i) => String(1000 + i));
+        const update = jest.fn(async (_values: any) => {});
+        const user = listUser(['1500', ...existing.slice(0, 499)], { update });
+        await api.createAppointment({ user, payload: { startTimeUtc: '2026-12-15T15:00:00Z', contacts: [{ id: 77 }] } });
+        const saved = update.mock.calls[0][0].platformAdditionalInfo;
+        expect(saved.username).toBe('agent@x.test');
+        expect(saved.appointmentTaskIds).toHaveLength(500);
+        expect(saved.appointmentTaskIds.slice(0, 2)).toEqual(['9001', '1500']);
+        expect(saved.appointmentTaskIds[499]).toBe('1497');
+    });
+
+    test('an id already stored moves to the front instead of repeating', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        nock(AZ).post('/v1/api/tasks').reply(200, { result: true, id: 12 });
+        nock(AZ).get('/v1/api/tasks/12').reply(200, task({ id: 12 }));
+        const update = jest.fn(async (_values: any) => {});
+        await api.createAppointment({ user: listUser(['11', '12'], { update }), payload: { startTimeUtc: '2026-12-15T15:00:00Z', contacts: [{ id: 77 }] } });
+        expect(update.mock.calls[0][0].platformAdditionalInfo.appointmentTaskIds).toEqual(['12', '11']);
+    });
+
+    test('a failed save of the task id does not block the create', async () => {
+        const api = createAppointmentInterfaces(makeHelpers());
+        nock(AZ).post('/v1/api/tasks').reply(200, { result: true, id: 9002 });
+        nock(AZ).get('/v1/api/tasks/9002').reply(200, task({ id: 9002 }));
+        const update = jest.fn(async (_values: any) => { throw new Error('db down'); });
+        const result = await api.createAppointment({ user: makeUser({ update }), payload: { startTimeUtc: '2026-12-15T15:00:00Z', contacts: [{ id: 77 }] } });
+        expect(update).toHaveBeenCalled();
+        expect(result.appointmentId).toBe('9002');
+        expect(result.returnMessage.messageType).toBe('success');
     });
 
     test('defaults: title "Appointment", 60 minutes, no comments', async () => {
