@@ -252,6 +252,21 @@ function createAppointmentInterfaces(helpers) {
         return columns;
     }
 
+    // App Connect sends contact ids without names: fill in missing names from the Monday item
+    // names, keeping the order. A failed lookup leaves the names empty and never blocks the call.
+    async function withContactNames(token, contacts, operation) {
+        const missing = contacts.filter(c => !c.name).map(c => c.id);
+        if (missing.length === 0) return contacts;
+        try {
+            const data = await request(token, 'query ($ids: [ID!]) { items(ids: $ids) { id name } }', { ids: missing }, operation);
+            const names = new Map((data?.items || []).map(i => [String(i.id), String(i.name || '').trim()]));
+            return contacts.map(c => (c.name ? c : { ...c, name: names.get(c.id) || '' }));
+        } catch (error) {
+            console.warn('[Monday][appointments] could not look up contact names:', error?.message);
+            return contacts;
+        }
+    }
+
     // The item, only if it is on the appointment board; otherwise null.
     async function getItem(token, boardId, itemId, operation) {
         if (!/^\d+$/.test(String(itemId || ''))) return null;
@@ -340,7 +355,7 @@ function createAppointmentInterfaces(helpers) {
         if (licenseError) return licenseError;
         apiLog.logStart('Monday', 'createAppointment', {});
 
-        const contacts = contactsFrom(payload);
+        let contacts = contactsFrom(payload);
         if (contacts.length === 0) {
             apiLog.logFailure('Monday', 'createAppointment', { reason: 'no participant' });
             return failure('Please add the Monday contact this appointment is for.');
@@ -352,9 +367,10 @@ function createAppointmentInterfaces(helpers) {
         }
         const durationMinutes = Number(payload?.durationMinutes) > 0 ? Math.round(Number(payload.durationMinutes)) : 60;
         const notes = payload?.summary ?? payload?.description;
-        const title = String(payload?.title || '').trim() || (contacts[0].name ? `${contacts[0].name} – Appointment` : 'Appointment');
         try {
             const token = tokenFrom(authHeader, user);
+            contacts = await withContactNames(token, contacts, 'createAppointment');
+            const title = String(payload?.title || '').trim() || (contacts[0].name ? `${contacts[0].name} – Appointment` : 'Appointment');
             const boardId = await resolveBoard(user, token, { create: true, operation: 'createAppointment' });
             const columns = await resolveColumns(token, boardId, { create: true, operation: 'createAppointment' });
             const values = columnValues(columns, {
@@ -454,6 +470,12 @@ function createAppointmentInterfaces(helpers) {
             if (requestedStatus === 'scheduled' && current.status !== 'scheduled') change.status = 'scheduled';
             const newNotes = patchBody?.summary ?? patchBody?.description;
             if (typeof newNotes === 'string' && newNotes.trim() !== current.notes.trim()) change.notes = newNotes.trim();
+            const hasContacts = ['contacts', 'attendees', 'attendee', 'contactId'].some(k => patchBody?.[k] !== undefined);
+            const newContacts = hasContacts ? contactsFrom(patchBody) : [];
+            const currentIds = current.attendees.map(a => a.id).join(',');
+            if (newContacts.length > 0 && newContacts.map(c => c.id).join(',') !== currentIds) {
+                change.contacts = await withContactNames(ctx.token, newContacts, 'updateAppointment');
+            }
 
             if (Object.keys(change).length === 0) return { appointment: current };
             const columns = await resolveColumns(ctx.token, ctx.boardId, { create: true, operation: 'updateAppointment' });

@@ -50,6 +50,25 @@ describe('Appointment Handler', () => {
     return connector;
   }
 
+  test.each([
+    ['listAppointments', { range: 'upcoming' }],
+    ['createAppointment', { payload: { title: 'Meeting' } }],
+    ['updateAppointment', { appointmentId: 'a1', patchBody: { title: 'x' } }],
+    ['refreshAppointment', { appointmentId: 'a1' }],
+    ['confirmAppointment', { appointmentId: 'a1' }],
+    ['cancelAppointment', { appointmentId: 'a1' }]
+  ])('%s returns a warning instead of throwing when the connector has no such interface', async (fn, params) => {
+    UserModel.findByPk.mockResolvedValueOnce(baseUser);
+    mockApiKeyConnector({ [fn]: undefined });
+
+    const result = await appointmentHandler[fn]({ platform: 'testCRM', userId: 'user-1', ...params });
+
+    expect(result).toEqual({
+      successful: false,
+      returnMessage: { message: 'Appointments are not supported for this CRM.', messageType: 'warning', ttl: 5000 }
+    });
+  });
+
   test('returns database warning when user lookup fails', async () => {
     UserModel.findByPk.mockRejectedValueOnce(new Error('db unavailable'));
 

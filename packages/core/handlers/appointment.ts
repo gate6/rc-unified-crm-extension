@@ -89,6 +89,18 @@ async function resolveAuth({ platform, userId }) {
     };
 }
 
+/** The answer for a CRM whose connector has no such appointment interface. */
+function notSupported() {
+    return {
+        successful: false,
+        returnMessage: {
+            message: 'Appointments are not supported for this CRM.',
+            messageType: 'warning',
+            ttl: 5000
+        }
+    };
+}
+
 /**
  * @param {ListAppointmentsParams} params
  * @returns {Promise<AppointmentHandlerResult>}
@@ -97,6 +109,7 @@ async function listAppointments({ platform, userId, range, mineOnly, forceSync }
     try {
         const authResult = await resolveAuth({ platform, userId });
         if (!authResult.successful) return authResult;
+        if (typeof authResult.platformModule?.listAppointments !== 'function') return notSupported();
 
         const result = await authResult.platformModule.listAppointments({
             user: authResult.user,
@@ -121,6 +134,7 @@ async function createAppointment({ platform, userId, payload }) {
     try {
         const authResult = await resolveAuth({ platform, userId });
         if (!authResult.successful) return authResult;
+        if (typeof authResult.platformModule?.createAppointment !== 'function') return notSupported();
 
         const result = await authResult.platformModule.createAppointment({
             user: authResult.user,
@@ -143,6 +157,7 @@ async function updateAppointment({ platform, userId, appointmentId, patchBody })
     try {
         const authResult = await resolveAuth({ platform, userId });
         if (!authResult.successful) return authResult;
+        if (typeof authResult.platformModule?.updateAppointment !== 'function') return notSupported();
 
         const result = await authResult.platformModule.updateAppointment({
             user: authResult.user,
@@ -166,6 +181,7 @@ async function refreshAppointment({ platform, userId, appointmentId }) {
     try {
         const authResult = await resolveAuth({ platform, userId });
         if (!authResult.successful) return authResult;
+        if (typeof authResult.platformModule?.refreshAppointment !== 'function') return notSupported();
 
         const result = await authResult.platformModule.refreshAppointment({
             user: authResult.user,
@@ -188,6 +204,7 @@ async function confirmAppointment({ platform, userId, appointmentId }) {
     try {
         const authResult = await resolveAuth({ platform, userId });
         if (!authResult.successful) return authResult;
+        if (typeof authResult.platformModule?.confirmAppointment !== 'function') return notSupported();
 
         const result = await authResult.platformModule.confirmAppointment({
             user: authResult.user,
@@ -210,6 +227,7 @@ async function cancelAppointment({ platform, userId, appointmentId }) {
     try {
         const authResult = await resolveAuth({ platform, userId });
         if (!authResult.successful) return authResult;
+        if (typeof authResult.platformModule?.cancelAppointment !== 'function') return notSupported();
 
         const result = await authResult.platformModule.cancelAppointment({
             user: authResult.user,

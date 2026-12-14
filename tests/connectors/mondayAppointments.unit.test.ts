@@ -260,6 +260,45 @@ describe('createAppointment', () => {
         expect(vars.name).toBe('Jane – Appointment');
         expect(JSON.parse(vars.values)[COLS.duration]).toBe('60');
     });
+
+    test('looks up missing contact names from Monday, keeping the id order', async () => {
+        let vars: any;
+        const { api, calls } = makeApi({
+            'columns {': columnsHandler,
+            '{ id name }': (v: any) => ({ data: { items: [{ id: '333', name: 'Cara' }, { id: '111', name: 'Jane Doe' }] } }),
+            create_item: (v: any) => { vars = v; return { data: { create_item: item() } }; }
+        });
+        await api.createAppointment({
+            user: userWithBoard(), authHeader,
+            payload: { startTimeUtc: '2026-12-15T15:00:00Z', contacts: [{ id: '111' }, { id: '222', name: 'Bo' }, { id: '333' }] }
+        });
+        expect(calls.find(c => c.query.includes('{ id name }')).variables).toEqual({ ids: ['111', '333'] });
+        const values = JSON.parse(vars.values);
+        expect(values[COLS.contact]).toBe('Jane Doe, Bo, Cara');
+        expect(values[COLS.contactId]).toBe('111,222,333');
+        expect(vars.name).toBe('Jane Doe – Appointment');
+    });
+
+    test('uses the payload name without a lookup', async () => {
+        const { api, calls } = makeApi({ 'columns {': columnsHandler, create_item: () => ({ data: { create_item: item() } }) });
+        await api.createAppointment({ user: userWithBoard(), authHeader, payload: { startTimeUtc: '2026-12-15T15:00:00Z', contacts: [{ id: '111', name: 'Jane' }] } });
+        expect(calls.some(c => c.query.includes('{ id name }'))).toBe(false);
+    });
+
+    test('a failed name lookup does not block the create', async () => {
+        let vars: any;
+        const { api } = makeApi({
+            'columns {': columnsHandler,
+            '{ id name }': () => ({ errors: [{ message: 'Permission denied' }] }),
+            create_item: (v: any) => { vars = v; return { data: { create_item: item() } }; }
+        });
+        const result = await api.createAppointment({ user: userWithBoard(), authHeader, payload: { startTimeUtc: '2026-12-15T15:00:00Z', contacts: [{ id: '111' }] } });
+        expect(result.appointmentId).toBe('5001');
+        const values = JSON.parse(vars.values);
+        expect(values[COLS.contact]).toBe('');
+        expect(values[COLS.contactId]).toBe('111');
+        expect(vars.name).toBe('Appointment');
+    });
 });
 
 describe('existing appointments', () => {
@@ -292,6 +331,24 @@ describe('existing appointments', () => {
         expect(vars.itemId).toBe('5001');
         expect(JSON.parse(vars.values)).toEqual({ name: 'Renewal', [COLS.start]: { date: '2026-12-16', time: '16:30:00' } });
         expect(result.appointment.startTimeUtc).toBe('2026-12-16T16:30:00.000Z');
+    });
+
+    test('update with new contacts looks up their names; same contacts are not rewritten', async () => {
+        let vars: any;
+        const { api, calls } = makeApi({
+            'columns {': columnsHandler,
+            'items(ids': () => ({ data: { items: [item()] } }),
+            '{ id name }': () => ({ data: { items: [{ id: '222', name: 'Bo Lee' }] } }),
+            change_multiple_column_values: (v: any) => { vars = v; return { data: { change_multiple_column_values: item({}, { contact: 'Bo Lee', contactId: '222' }) } }; }
+        });
+        const result = await api.updateAppointment({ user: userWithBoard(), authHeader, appointmentId: '5001', patchBody: { contacts: [{ id: '222' }] } });
+        expect(JSON.parse(vars.values)).toEqual({ [COLS.contact]: 'Bo Lee', [COLS.contactId]: '222' });
+        expect(result.appointment.participantName).toBe('Bo Lee');
+        vars = null;
+        const before = calls.length;
+        await api.updateAppointment({ user: userWithBoard(), authHeader, appointmentId: '5001', patchBody: { contacts: [{ id: '111' }] } });
+        expect(vars).toBeNull();
+        expect(calls.slice(before).some(c => c.query.includes('{ id name }'))).toBe(false);
     });
 
     test('update with no change makes no write', async () => {
