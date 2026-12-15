@@ -233,9 +233,19 @@ describe('board resolution', () => {
     });
 
     test('a failed placeholder clean-up does not block the appointment', async () => {
-        const { api } = newBoardApi({ delete_item: () => ({ errors: [{ message: 'Permission denied' }] }) });
+        const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+        const { api } = newBoardApi({ delete_item: (v: any) => (v.itemId === '70' ? { errors: [{ message: 'Permission denied' }] } : { data: { delete_item: { id: v.itemId } } }) });
         const result = await api.createAppointment({ user: { userSettings: {} }, authHeader, payload: { startTimeUtc: '2026-12-15T15:00:00Z', contacts: [{ id: '111', name: 'Jane' }] } });
         expect(result.appointmentId).toBe('5001');
+        // The log counts only the items really deleted.
+        const removedLog = log.mock.calls.find(c => String(c[0]).includes('removed placeholder items'));
+        expect(removedLog?.[1]).toEqual({ boardId: BOARD, count: 1 });
+        log.mockClear();
+        clearColumnCache();
+        const { api: none } = newBoardApi({ delete_item: () => ({ errors: [{ message: 'Permission denied' }] }) });
+        await none.createAppointment({ user: { userSettings: {} }, authHeader, payload: { startTimeUtc: '2026-12-15T15:00:00Z', contacts: [{ id: '111', name: 'Jane' }] } });
+        expect(log.mock.calls.some(c => String(c[0]).includes('removed placeholder items'))).toBe(false);
+        log.mockRestore();
         const { api: api2 } = newBoardApi({ 'items_page(limit: 50)': () => ({ errors: [{ message: 'Rate limited' }] }) });
         clearColumnCache();
         expect((await api2.createAppointment({ user: { userSettings: {} }, authHeader, payload: { startTimeUtc: '2026-12-15T15:00:00Z', contacts: [{ id: '111', name: 'Jane' }] } })).appointmentId).toBe('5001');

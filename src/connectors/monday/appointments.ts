@@ -397,14 +397,16 @@ function createAppointmentInterfaces(helpers) {
             console.warn('[Monday][appointments] could not read the new board\'s placeholder items', { boardId, message: error?.detail || error?.message });
             return;
         }
+        let removed = 0;
         for (const item of items) {
             try {
                 await request(token, 'mutation ($itemId: ID!) { delete_item(item_id: $itemId) { id } }', { itemId: String(item.id) }, operation);
+                removed++;
             } catch (error) {
                 console.warn('[Monday][appointments] could not delete a placeholder item', { boardId, itemId: item.id, message: error?.detail || error?.message });
             }
         }
-        if (items.length) console.log('[Monday][appointments] removed placeholder items from the new board', { boardId, count: items.length });
+        if (removed) console.log('[Monday][appointments] removed placeholder items from the new board', { boardId, count: removed });
     }
 
     // { key: columnId } for the board, creating missing columns when `create` is set.
