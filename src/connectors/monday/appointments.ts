@@ -7,7 +7,8 @@
 // Monday has no appointment object, so appointments are items on their own board:
 //   - Board: the `appointmentBoardId` user setting if set; otherwise the board stored on the user
 //     record (platformAdditionalInfo.appointmentBoardId); otherwise an active board named
-//     "RingCentral Appointments"; otherwise that board is created (public, so the team sees it).
+//     "RingCentral Appointments"; otherwise that board is created (public, so the team sees it),
+//     and the placeholder items Monday puts on a new board ("Task 1") are deleted.
 //     The contacts board is never used for appointments.
 //   - Columns, found by title and created when missing:
 //       Start (date, stored in UTC), Duration (min) (numbers), Appointment Status (text:
@@ -379,8 +380,31 @@ function createAppointmentInterfaces(helpers) {
         const boardId = created?.create_board?.id;
         if (!boardId) throw new Error(`Monday did not create the "${BOARD_NAME}" board`);
         console.log('[Monday][appointments] created appointment board', { boardId });
+        await removePlaceholderItems(token, boardId, operation);
         await rememberBoard(user, boardId);
         return String(boardId);
+    }
+
+    // Monday puts placeholder items (e.g. "Task 1") on a new board. Called only right after
+    // create_board, before App Connect adds anything, so every item there is a placeholder.
+    // Existing boards are never touched. Failures are logged and never block the appointment.
+    async function removePlaceholderItems(token, boardId, operation) {
+        let items = [];
+        try {
+            const data = await request(token, 'query ($boardId: [ID!]) { boards(ids: $boardId) { items_page(limit: 50) { items { id name } } } }', { boardId: [String(boardId)] }, operation);
+            items = data?.boards?.[0]?.items_page?.items || [];
+        } catch (error) {
+            console.warn('[Monday][appointments] could not read the new board\'s placeholder items', { boardId, message: error?.detail || error?.message });
+            return;
+        }
+        for (const item of items) {
+            try {
+                await request(token, 'mutation ($itemId: ID!) { delete_item(item_id: $itemId) { id } }', { itemId: String(item.id) }, operation);
+            } catch (error) {
+                console.warn('[Monday][appointments] could not delete a placeholder item', { boardId, itemId: item.id, message: error?.detail || error?.message });
+            }
+        }
+        if (items.length) console.log('[Monday][appointments] removed placeholder items from the new board', { boardId, count: items.length });
     }
 
     // { key: columnId } for the board, creating missing columns when `create` is set.

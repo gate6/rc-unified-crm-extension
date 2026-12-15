@@ -208,6 +208,51 @@ describe('board resolution', () => {
         ]);
         expect(result.appointmentId).toBe('5001');
     });
+
+    // A brand-new board as Monday creates it: no matching board yet, placeholder items on it.
+    const newBoardApi = (extra: Record<string, any> = {}) => makeApi({
+        'boards(limit': () => ({ data: { boards: [{ id: '1', name: 'Contacts' }] } }),
+        create_board: () => ({ data: { create_board: { id: BOARD } } }),
+        'items_page(limit: 50)': () => ({ data: { boards: [{ items_page: { items: [{ id: '70', name: 'Task 1' }, { id: '71', name: 'Task 2' }] } }] } }),
+        delete_item: (v: any) => ({ data: { delete_item: { id: v.itemId } } }),
+        'columns {': columnsHandler,
+        ...timelineFake().handlers,
+        change_multiple_column_values: () => ({ data: { change_multiple_column_values: item() } }),
+        create_item: () => ({ data: { create_item: item() } }),
+        ...extra
+    });
+
+    test('a new board: its placeholder items are deleted before the appointment is added', async () => {
+        const { api, calls } = newBoardApi();
+        const result = await api.createAppointment({ user: { hostname: 'acme.monday.com', userSettings: {} }, authHeader, payload: { startTimeUtc: '2026-12-15T15:00:00Z', contacts: [{ id: '111', name: 'Jane' }] } });
+        expect(calls.find(c => c.query.includes('items_page(limit: 50)')).variables).toEqual({ boardId: [BOARD] });
+        expect(calls.filter(c => c.query.includes('delete_item')).map(c => c.variables.itemId)).toEqual(['70', '71']);
+        const order = calls.map(c => c.query).filter(q => /create_board|delete_item|create_item/.test(q)).map(q => q.match(/create_board|delete_item|create_item/)[0]);
+        expect(order).toEqual(['create_board', 'delete_item', 'delete_item', 'create_item']);
+        expect(result.appointmentId).toBe('5001');
+    });
+
+    test('a failed placeholder clean-up does not block the appointment', async () => {
+        const { api } = newBoardApi({ delete_item: () => ({ errors: [{ message: 'Permission denied' }] }) });
+        const result = await api.createAppointment({ user: { userSettings: {} }, authHeader, payload: { startTimeUtc: '2026-12-15T15:00:00Z', contacts: [{ id: '111', name: 'Jane' }] } });
+        expect(result.appointmentId).toBe('5001');
+        const { api: api2 } = newBoardApi({ 'items_page(limit: 50)': () => ({ errors: [{ message: 'Rate limited' }] }) });
+        clearColumnCache();
+        expect((await api2.createAppointment({ user: { userSettings: {} }, authHeader, payload: { startTimeUtc: '2026-12-15T15:00:00Z', contacts: [{ id: '111', name: 'Jane' }] } })).appointmentId).toBe('5001');
+    });
+
+    test('an existing board is never cleaned up', async () => {
+        const { api, calls } = makeApi({
+            'boards(limit': () => ({ data: { boards: [{ id: BOARD, name: BOARD_NAME }] } }),
+            'columns {': columnsHandler,
+            ...timelineFake().handlers,
+            change_multiple_column_values: () => ({ data: { change_multiple_column_values: item() } }),
+            create_item: () => ({ data: { create_item: item() } })
+        });
+        await api.createAppointment({ user: { userSettings: {} }, authHeader, payload: { startTimeUtc: '2026-12-15T15:00:00Z', contacts: [{ id: '111', name: 'Jane' }] } });
+        await api.createAppointment({ user: userWithBoard(), authHeader, payload: { startTimeUtc: '2026-12-15T15:00:00Z', contacts: [{ id: '111', name: 'Jane' }] } });
+        expect(calls.some(c => /delete_item|items_page\(limit: 50\)|create_board/.test(c.query))).toBe(false);
+    });
 });
 
 describe('listAppointments', () => {
