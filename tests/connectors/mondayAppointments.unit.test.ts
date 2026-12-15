@@ -446,7 +446,7 @@ describe('contact timeline', () => {
         expect(timelineIdsOf(item({}, { timeline: 'a, b' }), COLS)).toEqual(['a', 'b']);
         expect(timelineIdsOf(item(), { ...COLS, timeline: undefined })).toEqual([]);
         const entry = timelineEntry({ ...mapAppointment(item({}, { status: 'Confirmed' }), COLS) }, 'https://x/boards/1/pulses/2');
-        expect(entry.title).toBe('[Confirmed] Site visit — 2026-12-15T15:00:00Z');
+        expect(entry.title).toBe('[Confirmed] Site visit');
         expect(entry.summary).toBe('Confirmed · 45 min');
         expect(entry.content).toBe('Status: Confirmed\nStart (UTC): 2026-12-15T15:00:00Z\nDuration: 45 min\nNotes: Bring docs\nAppointment: https://x/boards/1/pulses/2');
     });
@@ -459,7 +459,7 @@ describe('contact timeline', () => {
         expect(tl.log.created[0]).toEqual({
             itemId: '111',
             activityId: 'act-1',
-            title: 'Site visit — 2026-12-15T15:00:00Z',
+            title: 'Site visit',
             timestamp: '2026-12-15T15:00:00Z',
             summary: 'Scheduled · 45 min',
             content: 'Status: Scheduled\nStart (UTC): 2026-12-15T15:00:00Z\nDuration: 45 min\nNotes: Bring docs\nAppointment: https://acme.monday.com/boards/900/pulses/5001',
@@ -535,7 +535,7 @@ describe('contact timeline', () => {
         });
         await api.updateAppointment({ user: userWithBoard(), authHeader, appointmentId: '5001', patchBody: { title: 'Renewal' } });
         expect(tl.log.deleted).toEqual(['old-1', 'old-2']);
-        expect(tl.log.created.map(v => [v.itemId, v.title])).toEqual([['111', 'Renewal — 2026-12-15T15:00:00Z']]);
+        expect(tl.log.created.map(v => [v.itemId, v.title])).toEqual([['111', 'Renewal']]);
         expect(timelineWrites(calls)).toEqual([{ [COLS.timeline]: 'tl-1' }]);
     });
 
@@ -549,7 +549,7 @@ describe('contact timeline', () => {
         });
         const result = await api.confirmAppointment({ user: userWithBoard(), authHeader, appointmentId: '5001' });
         expect(tl.log.deleted).toEqual(['old-1']);
-        expect(tl.log.created[0].title).toBe('[Confirmed] Site visit — 2026-12-15T15:00:00Z');
+        expect(tl.log.created[0].title).toBe('[Confirmed] Site visit');
         expect(tl.log.created[0].summary).toBe('Confirmed · 45 min');
         expect(timelineWrites(calls)).toEqual([{ [COLS.timeline]: 'tl-1' }]);
         expect(result.returnMessage.message).toBe('Appointment confirmed.');

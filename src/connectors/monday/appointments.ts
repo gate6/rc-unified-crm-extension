@@ -23,8 +23,8 @@
 //     items cannot be edited, so any change (and confirm) deletes them and creates new ones;
 //     cancel deletes them. Their ids are kept in the "Timeline Item ID" column. A timeline
 //     failure never fails the appointment: it is logged and noted in the message.
-//     The start is also written into the title, since Monday does not show `timestamp`
-//     reliably (it is still sent: the schema requires it).
+//     The title is the appointment title only; the timeline card shows the date and time, and the
+//     content keeps "Start (UTC): ...". `timestamp` is sent (the schema requires it).
 const moment = require('moment');
 const apiLog = require('../shared/apiLogger');
 
@@ -148,7 +148,8 @@ function timelineEntry(appointment, link) {
     const confirmed = appointment.status === 'confirmed';
     const statusLabel = confirmed ? 'Confirmed' : 'Scheduled';
     const start = appointment.startTimeUtc ? moment.utc(appointment.startTimeUtc).format('YYYY-MM-DDTHH:mm:ss[Z]') : '';
-    const title = `${confirmed ? '[Confirmed] ' : ''}${appointment.title}${start ? ` — ${start}` : ''}`;
+    // The timeline card shows the date and time itself, so the title is just the appointment title.
+    const title = `${confirmed ? '[Confirmed] ' : ''}${appointment.title}`;
     const summary = `${statusLabel} · ${appointment.durationMinutes || 0} min`;
     const lines = [
         `Status: ${statusLabel}`,
