@@ -13,8 +13,9 @@
 //   - Fields used: subject (title), message (notes, HTML), start / end (UTC), state
 //     (ready | cancelled; read-only through the API), to_users (the participant contacts;
 //     customer_contact extends sys_user).
-//   - Cancel deletes the appointment record where allowed; otherwise it marks the subject
-//     "[Cancelled] " (State cannot be set through the API; see cancelAppointment). One cancelled
+//   - Cancel never deletes: it sets State to Cancelled, or, where ServiceNow refuses or ignores
+//     that, marks the subject "[Cancelled] " (see cancelAppointment). The record stays on the
+//     case either way. One cancelled
 //     in ServiceNow's own UI (State = Cancelled) counts as cancelled too. Cancelled appointments
 //     are not listed (refresh still returns them, with status cancelled).
 //   - There is no "confirmed" state, so confirm prefixes the subject with "[Confirmed] ". That
@@ -150,8 +151,16 @@ function withStatus(title, status) {
     return `${prefix}${title}`;
 }
 
+// The Cancelled choice of task_activity.state (sys_choice name=task_activity, element=state;
+// dev394876 shows "ready" for Ready and "cancelled" for Cancelled).
+const STATE_CANCELLED = 'cancelled';
+
+function stateIsCancelled(record) {
+    return String(valueOf(record?.state)).toLowerCase() === STATE_CANCELLED;
+}
+
 function isCancelled(record) {
-    return String(valueOf(record?.state)).toLowerCase() === 'cancelled' || subjectStatus(valueOf(record?.subject)) === 'cancelled';
+    return stateIsCancelled(record) || subjectStatus(valueOf(record?.subject)) === 'cancelled';
 }
 
 function mapStatus(record) {
@@ -300,6 +309,7 @@ function notFound(error) {
 }
 
 const GONE_MESSAGE = 'This appointment no longer exists in ServiceNow.';
+const CANCEL_MESSAGE = 'Appointment cancelled in ServiceNow. It stays on the case.';
 
 function createAppointmentInterfaces(helpers) {
     async function listAppointments({ user, authHeader, range: rawRange }) {
@@ -496,13 +506,12 @@ function createAppointmentInterfaces(helpers) {
         }
     }
 
-    // The Table API cannot set an appointment to Cancelled: State is read-only in the dictionary
-    // (task_activity.state), so a PATCH answers 200 and changes nothing. Only ServiceNow's own
-    // "Cancel appointment" UI action, which runs server-side, can set it. So cancel:
-    //   1. deletes the appointment record, where the user may delete it;
-    //   2. otherwise (403: on dev394876 even admin gets "ACL Exception Delete Failed") marks it
-    //      cancelled with a "[Cancelled] " subject prefix; the record stays on the case and lists
-    //      as cancelled. Both verified on dev394876 (2026-12-11).
+    // Cancel never deletes: the appointment stays on the case.
+    //   1. PATCH state to Cancelled, and check what ServiceNow stored.
+    //   2. If that is refused (403/400) or not stored, mark the subject "[Cancelled] " instead.
+    //      On dev394876 (2026-12-11) State is read-only through the Table API (task_activity.state
+    //      dictionary), so the PATCH answered 200 and changed nothing; there step 2 is what applies.
+    // Either way the appointment lists as cancelled (left out of listAppointments).
     async function cancelAppointment({ user, authHeader, appointmentId }) {
         const licenseError = await helpers.validateLicenseOrFail(user);
         if (licenseError) return licenseError;
@@ -525,15 +534,16 @@ function createAppointmentInterfaces(helpers) {
             };
         }
 
+        const cancelled = (record) => ({
+            successful: true,
+            appointment: mapAppointment(record),
+            returnMessage: { message: CANCEL_MESSAGE, messageType: 'success', ttl: 3000 }
+        });
+
         try {
-            await appointmentApiClient.delete(tableUrl(user, APPOINTMENT_TABLE, appointmentId), {
-                headers: headers(authHeader),
-                _operation: 'cancelAppointment'
-            });
-            return {
-                successful: true,
-                returnMessage: { message: 'Appointment cancelled and removed from ServiceNow.', messageType: 'success', ttl: 3000 }
-            };
+            const record = await patchRecord({ user, authHeader, appointmentId, body: { state: STATE_CANCELLED }, operation: 'cancelAppointment' });
+            if (stateIsCancelled(record)) return cancelled(record);
+            console.log('[ServiceNow][cancelAppointment] state not stored (read-only); marking the subject cancelled instead', { appointmentId, state: valueOf(record?.state) });
         } catch (error) {
             if (notFound(error)) {
                 return {
@@ -541,12 +551,13 @@ function createAppointmentInterfaces(helpers) {
                     returnMessage: { message: 'Appointment was already removed from ServiceNow.', messageType: 'success', ttl: 3000 }
                 };
             }
-            if (error?.response?.status !== 403) {
+            const status = error?.response?.status;
+            if (status !== 403 && status !== 400) {
                 if (shouldRethrow(error)) throw error;
                 const detail = serviceNowError(error);
                 return failure(`ServiceNow did not cancel this appointment${detail ? `: ${detail}` : ''}.`);
             }
-            console.log('[ServiceNow][cancelAppointment] delete not allowed; marking the subject cancelled instead', { appointmentId });
+            console.log('[ServiceNow][cancelAppointment] state change refused; marking the subject cancelled instead', { appointmentId, status });
         }
 
         try {
@@ -561,11 +572,7 @@ function createAppointmentInterfaces(helpers) {
             if (!isCancelled(record)) {
                 return failure('ServiceNow did not save the cancellation. Please cancel the appointment in ServiceNow.', 'danger');
             }
-            return {
-                successful: true,
-                appointment: mapAppointment(record),
-                returnMessage: { message: 'Appointment cancelled. ServiceNow keeps it on the case, marked [Cancelled].', messageType: 'success', ttl: 3000 }
-            };
+            return cancelled(record);
         } catch (error) {
             if (shouldRethrow(error)) throw error;
             const detail = serviceNowError(error);

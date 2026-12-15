@@ -19,8 +19,8 @@
 //
 // Safety
 //   Runs only against dev394876.service-now.com. Only cancels appointments it created itself
-//   (tracked in `created`). Cancel deletes the appointment record where ServiceNow allows it,
-//   otherwise marks it "[Cancelled] ". The script never deletes anything directly. Never changes the test
+//   (tracked in `created`). Cancel never deletes: the record stays on the case with State
+//   Cancelled, or marked "[Cancelled] " where State is read-only. The script never deletes anything directly. Never changes the test
 //   contacts, the cases, contact "QA No Case", case CS0001014 or appointment TACT0001001.
 //
 // Overrides: APP_CONNECT_BASE_URL (default http://localhost:$PORT), SN_TEST_USER_ID.
@@ -54,8 +54,7 @@ const MSG = {
     manyNoCase: 'None of these contacts has an open case in ServiceNow. Open a case in ServiceNow first, then add the appointment.',
     noParticipant: 'Please add the ServiceNow contact this appointment is for.',
     confirmed: 'Appointment confirmed.',
-    cancelledRemoved: 'Appointment cancelled and removed from ServiceNow.',
-    cancelledMarked: 'Appointment cancelled. ServiceNow keeps it on the case, marked [Cancelled].'
+    cancelled: 'Appointment cancelled in ServiceNow. It stays on the case.'
 };
 
 // Start times (UTC): Dec 14-18 2026, 17:00Z = 9:00 AM Pacific (the instance's time zone).
@@ -473,10 +472,12 @@ async function T9_confirm() {
     });
 }
 
-// Cancelled in ServiceNow: the record is gone (delete allowed), or it is marked "[Cancelled] ".
+// Cancelled in ServiceNow, record kept: State Cancelled ('state'), or the "[Cancelled] " subject
+// prefix ('marked'). A missing record (404) is NOT a cancel any more: cancel must never delete.
 function cancelledInServiceNow(rec) {
-    if (rec.__httpStatus === 404) return 'removed';
-    if (!rec.__httpStatus && (rec.subject.startsWith('[Cancelled] ') || rec.state === 'cancelled')) return 'marked';
+    if (rec.__httpStatus) return null;
+    if (rec.state === 'cancelled') return 'state';
+    if (rec.subject.startsWith('[Cancelled] ')) return 'marked';
     return null;
 }
 
@@ -492,14 +493,14 @@ async function T10_cancel() {
         const outcome = cancelledInServiceNow(rec);
         outcomes[target.id] = outcome;
         const msg = messageOf(res);
-        const ok = res.data?.successful === true && (
-            (outcome === 'removed' && msg === MSG.cancelledRemoved)
-            || (outcome === 'marked' && msg === MSG.cancelledMarked && rec.subject === `[Cancelled] ${target.title}`)
+        const ok = res.data?.successful === true && msg === MSG.cancelled && (
+            outcome === 'state'
+            || (outcome === 'marked' && rec.subject === `[Cancelled] ${target.title}`)
         );
         record({
             id: `T10-${target.label}`,
             sent: `POST /appointments/${target.label}/cancel`,
-            expected: `record removed ("${MSG.cancelledRemoved}"), or, where delete is not allowed, subject "[Cancelled] ${target.title}" ("${MSG.cancelledMarked}")`,
+            expected: `"${MSG.cancelled}"; record kept on its case with state=cancelled, or (State read-only) subject "[Cancelled] ${target.title}"; never deleted`,
             actual: `HTTP ${res.status} successful=${res.data?.successful} "${msg}"; ServiceNow: ${rec.__httpStatus ? `HTTP ${rec.__httpStatus}` : `${rec.number} subject=${JSON.stringify(rec.subject)} state=${rec.state}`}`,
             pass: ok
         });
@@ -525,13 +526,14 @@ async function T10_cancel() {
     if (t2.id) {
         const again = await local('post', `/appointments/${t2.id}/cancel`, { testId: 'T10', data: {} });
         const rec = await snRecord(t2.id);
-        const expectedMsg = outcomes[t2.id] === 'removed' ? 'Appointment was already removed from ServiceNow.' : 'Appointment was already cancelled.';
+        const expectedMsg = 'Appointment was already cancelled.';
         record({
             id: 'T10-again',
             sent: 'POST /appointments/T2/cancel a second time',
             expected: `successful=true, "${expectedMsg}", no change`,
             actual: `HTTP ${again.status} successful=${again.data?.successful} "${messageOf(again)}"; ServiceNow: ${rec.__httpStatus ? `HTTP ${rec.__httpStatus}` : `subject=${JSON.stringify(rec.subject)}`}`,
-            pass: again.data?.successful === true && messageOf(again) === expectedMsg && (rec.__httpStatus === 404 || rec.subject === '[Cancelled] AUTO-TEST T2 edited again')
+            pass: again.data?.successful === true && messageOf(again) === expectedMsg && !rec.__httpStatus
+                && (outcomes[t2.id] === 'state' ? rec.state === 'cancelled' : rec.subject === '[Cancelled] AUTO-TEST T2 edited again')
         });
     }
 }
@@ -587,7 +589,7 @@ async function summarize() {
     for (const a of created) {
         const rec = await snRecord(a.sysId).catch(() => ({}));
         const outcome = cancelledInServiceNow(rec);
-        console.log(`  ${a.number} (${a.sysId}) - ${a.label} - ${outcome === 'removed' ? 'cancelled (removed from ServiceNow)' : outcome === 'marked' ? `cancelled (subject ${JSON.stringify(rec.subject)}, kept on ${rec.caseNumber})` : `NOT CANCELLED: subject ${JSON.stringify(rec.subject)}, state ${rec.state || '?'}`}`);
+        console.log(`  ${a.number} (${a.sysId}) - ${a.label} - ${outcome === 'state' ? `cancelled (state cancelled, kept on ${rec.caseNumber})` : outcome === 'marked' ? `cancelled (subject ${JSON.stringify(rec.subject)}, kept on ${rec.caseNumber})` : rec.__httpStatus ? `MISSING in ServiceNow (HTTP ${rec.__httpStatus})` : `NOT CANCELLED: subject ${JSON.stringify(rec.subject)}, state ${rec.state || '?'}`}`);
     }
     if (notes.length) {
         console.log('\nNotes:');

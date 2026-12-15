@@ -310,7 +310,7 @@ describe('updateAppointment', () => {
     test("the /status route's status=cancelled cancels, status=scheduled un-confirms", async () => {
         let patched: any;
         nock(HOST).get(`${APPT_PATH}/${APPT_ID}`).query(true).reply(200, { result: record() });
-        nock(HOST).delete(`${APPT_PATH}/${APPT_ID}`).reply(204);
+        nock(HOST).patch(`${APPT_PATH}/${APPT_ID}`, { state: 'cancelled' }).query(true).reply(200, { result: record({ state: field('cancelled') }) });
         const cancelled = await createAppointmentInterfaces(makeHelpers()).updateAppointment({ user, authHeader, appointmentId: APPT_ID, patchBody: { status: 'cancelled' } });
         expect(cancelled.successful).toBe(true);
         expect(nock.pendingMocks()).toEqual([]);
@@ -358,32 +358,53 @@ describe('confirm, refresh and cancel', () => {
         expect(appointment.title).toBe('Site visit');
     });
 
-    test('cancel deletes the appointment record where the user may delete it', async () => {
-        nock(HOST).get(`${APPT_PATH}/${APPT_ID}`).query(true).reply(200, { result: record() });
-        nock(HOST).delete(`${APPT_PATH}/${APPT_ID}`).reply(204);
-        const result = await createAppointmentInterfaces(makeHelpers()).cancelAppointment({ user, authHeader, appointmentId: APPT_ID });
-        expect(result.successful).toBe(true);
-        expect(result.returnMessage.message).toBe('Appointment cancelled and removed from ServiceNow.');
-        expect(nock.pendingMocks()).toEqual([]);
-    });
+    const CANCEL_MESSAGE = 'Appointment cancelled in ServiceNow. It stays on the case.';
 
-    test('delete not allowed (403): marks the subject "[Cancelled] " instead, replacing "[Confirmed] "', async () => {
-        let patched: any;
-        nock(HOST).get(`${APPT_PATH}/${APPT_ID}`).query(true).reply(200, { result: record({ subject: field('[Confirmed] Site visit') }) });
-        nock(HOST).delete(`${APPT_PATH}/${APPT_ID}`).reply(403, { error: { message: 'Operation Failed', detail: 'ACL Exception Delete Failed due to security constraints' } });
-        nock(HOST).patch(`${APPT_PATH}/${APPT_ID}`, body => { patched = body; return true; }).query(true)
-            .reply(200, { result: record({ subject: field('[Cancelled] Site visit') }) });
+    test('cancel sets State to Cancelled and keeps the record (never DELETE)', async () => {
+        const patches: any[] = [];
+        nock(HOST).get(`${APPT_PATH}/${APPT_ID}`).query(true).reply(200, { result: record() });
+        nock(HOST).patch(`${APPT_PATH}/${APPT_ID}`, body => { patches.push(body); return true; }).query(true)
+            .reply(200, { result: record({ state: field('cancelled', 'Cancelled') }) });
         const result = await createAppointmentInterfaces(makeHelpers()).cancelAppointment({ user, authHeader, appointmentId: APPT_ID });
-        expect(patched).toEqual({ subject: '[Cancelled] Site visit' });
+        expect(patches).toEqual([{ state: 'cancelled' }]);
         expect(result.successful).toBe(true);
         expect(result.appointment.status).toBe('cancelled');
         expect(result.appointment.title).toBe('Site visit');
-        expect(result.returnMessage.message).toBe('Appointment cancelled. ServiceNow keeps it on the case, marked [Cancelled].');
+        expect(result.returnMessage.message).toBe(CANCEL_MESSAGE);
+        expect(nock.pendingMocks()).toEqual([]);
+    });
+
+    test('State ignored (200 but unchanged, read-only as on dev394876): marks the subject "[Cancelled] ", replacing "[Confirmed] "', async () => {
+        const patches: any[] = [];
+        nock(HOST).get(`${APPT_PATH}/${APPT_ID}`).query(true).reply(200, { result: record({ subject: field('[Confirmed] Site visit') }) });
+        nock(HOST).patch(`${APPT_PATH}/${APPT_ID}`, body => { patches.push(body); return true; }).query(true)
+            .reply(200, { result: record({ subject: field('[Confirmed] Site visit') }) });
+        nock(HOST).patch(`${APPT_PATH}/${APPT_ID}`, body => { patches.push(body); return true; }).query(true)
+            .reply(200, { result: record({ subject: field('[Cancelled] Site visit') }) });
+        const result = await createAppointmentInterfaces(makeHelpers()).cancelAppointment({ user, authHeader, appointmentId: APPT_ID });
+        expect(patches).toEqual([{ state: 'cancelled' }, { subject: '[Cancelled] Site visit' }]);
+        expect(result.successful).toBe(true);
+        expect(result.appointment.status).toBe('cancelled');
+        expect(result.appointment.title).toBe('Site visit');
+        expect(result.returnMessage.message).toBe(CANCEL_MESSAGE);
+    });
+
+    test.each([403, 400])('State change refused (%i): falls back to the "[Cancelled] " prefix', async (status) => {
+        const patches: any[] = [];
+        nock(HOST).get(`${APPT_PATH}/${APPT_ID}`).query(true).reply(200, { result: record() });
+        nock(HOST).patch(`${APPT_PATH}/${APPT_ID}`, body => { patches.push(body); return true; }).query(true)
+            .reply(status, { error: { message: 'Operation Failed', detail: 'ACL Exception Update Failed' } });
+        nock(HOST).patch(`${APPT_PATH}/${APPT_ID}`, body => { patches.push(body); return true; }).query(true)
+            .reply(200, { result: record({ subject: field('[Cancelled] Site visit') }) });
+        const result = await createAppointmentInterfaces(makeHelpers()).cancelAppointment({ user, authHeader, appointmentId: APPT_ID });
+        expect(patches).toEqual([{ state: 'cancelled' }, { subject: '[Cancelled] Site visit' }]);
+        expect(result.successful).toBe(true);
+        expect(result.returnMessage.message).toBe(CANCEL_MESSAGE);
     });
 
     test('never reports a cancel that ServiceNow did not store', async () => {
         nock(HOST).get(`${APPT_PATH}/${APPT_ID}`).query(true).reply(200, { result: record() });
-        nock(HOST).delete(`${APPT_PATH}/${APPT_ID}`).reply(403, { error: { message: 'Operation Failed' } });
+        nock(HOST).patch(`${APPT_PATH}/${APPT_ID}`).query(true).reply(200, { result: record() });
         nock(HOST).patch(`${APPT_PATH}/${APPT_ID}`).query(true).reply(200, { result: record() });
         const result = await createAppointmentInterfaces(makeHelpers()).cancelAppointment({ user, authHeader, appointmentId: APPT_ID });
         expect(result.successful).toBe(false);
@@ -417,7 +438,7 @@ describe('confirm, refresh and cancel', () => {
 
     test('cancel explains other ServiceNow refusals', async () => {
         nock(HOST).get(`${APPT_PATH}/${APPT_ID}`).query(true).reply(200, { result: record() });
-        nock(HOST).delete(`${APPT_PATH}/${APPT_ID}`).reply(400, { error: { message: 'Bad request', detail: 'Invalid' } });
+        nock(HOST).patch(`${APPT_PATH}/${APPT_ID}`).query(true).reply(409, { error: { message: 'Bad request', detail: 'Invalid' } });
         const result = await createAppointmentInterfaces(makeHelpers()).cancelAppointment({ user, authHeader, appointmentId: APPT_ID });
         expect(result.successful).toBe(false);
         expect(result.returnMessage.message).toBe('ServiceNow did not cancel this appointment: Bad request: Invalid.');
