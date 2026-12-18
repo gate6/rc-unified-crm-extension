@@ -2,17 +2,132 @@
 import type {
     OAuthAppLike,
     OAuthInfo,
-    OperationFailureResult,
     RefreshableOAuthUser
 } from '../types';
 
 const ClientOAuth2 = require('client-oauth2');
+const axios = require('axios');
 const moment = require('moment');
 const { UserModel: UserModelImport } = require('../models/userModel');
 const UserModel = UserModelImport as any;
 const connectorRegistry = require('../connector/registry') as any;
 const logger = require('./logger');
-const { handleDatabaseError } = require('./errorHandler');
+
+type OAuthRefreshError = Error & {
+    body?: unknown;
+    response?: {
+        data?: unknown;
+    };
+};
+
+function getOAuthErrorCode(error: unknown): string | undefined {
+    if (!error || typeof error !== 'object') {
+        return undefined;
+    }
+    const refreshError = error as OAuthRefreshError;
+    const bodies = [refreshError.body, refreshError.response?.data];
+    for (const body of bodies) {
+        if (body && typeof body === 'object' && 'error' in body) {
+            const errorCode = (body as { error?: unknown }).error;
+            if (typeof errorCode === 'string') {
+                return errorCode;
+            }
+        }
+        if (typeof body === 'string') {
+            try {
+                const parsedBody = JSON.parse(body) as { error?: unknown };
+                if (typeof parsedBody.error === 'string') {
+                    return parsedBody.error;
+                }
+            }
+            catch {
+                const errorCode = new URLSearchParams(body).get('error');
+                if (errorCode) {
+                    return errorCode;
+                }
+            }
+        }
+    }
+    return undefined;
+}
+
+function isPermanentlyInvalidRefreshToken(error: unknown): boolean {
+    return getOAuthErrorCode(error)?.toLowerCase() === 'invalid_grant';
+}
+
+async function recoverConcurrentlyRefreshedUser(
+    error: unknown,
+    user: RefreshableOAuthUser
+): Promise<RefreshableOAuthUser | null> {
+    if (!isPermanentlyInvalidRefreshToken(error)) {
+        throw error;
+    }
+    const latestUser = await UserModel.findByPk(user.id);
+    if (latestUser?.refreshToken && latestUser.refreshToken !== user.refreshToken) {
+        logger.info('Using OAuth token refreshed by another process');
+        return latestUser;
+    }
+    return null;
+}
+
+export function requireBullhornTokenUrl(value: unknown): URL {
+    let url: URL;
+    try {
+        url = new URL(typeof value === 'string' ? value : '');
+    } catch {
+        throw new Error('Invalid Bullhorn OAuth token endpoint');
+    }
+    if (url.protocol !== 'https:'
+        || !/^auth(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?\.bullhornstaffing\.com$/.test(url.hostname)
+        || url.port || url.username || url.password || url.pathname !== '/oauth/token'
+        || url.search || url.hash) {
+        throw new Error('Invalid Bullhorn OAuth token endpoint');
+    }
+    return url;
+}
+
+export function bullhornTokenRedirectOptions(authorization?: string) {
+    return {
+        maxRedirects: 5,
+        beforeRedirect: (options: { href?: string; headers: Record<string, string> }) => {
+            requireBullhornTokenUrl(options.href);
+            if (authorization) {
+                options.headers.Authorization = authorization;
+            }
+        }
+    };
+}
+
+// client-oauth2 sends token requests through popsicle, which does not follow 307/308 redirects
+// for POST: it destroys the redirect response body and returns it anyway, so reading it throws
+// "Body is destroyed". Platforms known to redirect their token endpoint (e.g. Bullhorn clusters)
+// opt in to this axios-based request, which follows 307/308 and keeps the POST.
+async function requestFollowingRedirect(
+    method: string,
+    url: string,
+    body: string,
+    headers: Record<string, string | undefined>
+): Promise<{ status: number; body: string }> {
+    const cleanHeaders = Object.fromEntries(
+        Object.entries(headers ?? {}).filter(([, value]) => value !== undefined)
+    ) as Record<string, string>;
+    const response = await axios.request({
+        method,
+        url: requireBullhornTokenUrl(url).href,
+        data: body,
+        headers: cleanHeaders,
+        ...bullhornTokenRedirectOptions(cleanHeaders.Authorization),
+        responseType: 'text',
+        transformResponse: (data: unknown) => data,
+        validateStatus: () => true
+    });
+    return { status: response.status, body: response.data };
+}
+
+function useRedirectFollowingRequest(app: OAuthAppLike): OAuthAppLike {
+    app.request = requestFollowingRedirect;
+    return app;
+}
 
 // oauthApp strategy is default to 'code' which use credentials to get accessCode, then exchange for accessToken and refreshToken.
 // To change to other strategies, please refer to: https://github.com/mulesoft-labs/js-client-oauth2
@@ -22,15 +137,30 @@ function getOAuthApp({
     accessTokenUri,
     authorizationUri,
     redirectUri,
-    scopes
+    scopes,
+    tokenEndpointAuthMethod
 }: OAuthInfo): OAuthAppLike {
+    const usesFormBodyClientSecret = tokenEndpointAuthMethod === 'client_secret_post';
     return new ClientOAuth2({
         clientId: clientId,
         clientSecret: clientSecret,
         accessTokenUri: accessTokenUri,
         authorizationUri: authorizationUri,
         redirectUri: redirectUri,
-        scopes: scopes
+        scopes: scopes,
+        ...(usesFormBodyClientSecret ? {
+            body: {
+                client_id: clientId,
+                client_secret: clientSecret
+            },
+            headers: {
+                // client-oauth2 always computes a Basic-auth Authorization header internally
+                // when clientSecret is set, then shallow-merges these headers on top. An empty
+                // string still sends a present-but-empty header (`Authorization: `), which some
+                // servers reject as malformed; `undefined` is what actually omits the header.
+                Authorization: undefined
+            }
+        } : {})
     });
 }
 
@@ -38,7 +168,7 @@ async function checkAndRefreshAccessToken(
     oauthApp: OAuthAppLike,
     user: RefreshableOAuthUser,
     tokenLockTimeout = 20
-): Promise<RefreshableOAuthUser | OperationFailureResult | null> {
+): Promise<RefreshableOAuthUser | null> {
     const now = moment();
     const tokenExpiry = moment(user.tokenExpiry);
     const expiryBuffer = 2; // 2 minutes
@@ -72,7 +202,10 @@ async function checkAndRefreshAccessToken(
                 // If creation failed due to condition, a lock exists
                 if (lockError.name === 'ConditionalCheckFailedException' || lockError.__type === 'com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException') {
                     let lock = await Lock.get({ userId: user.id });
-                    if (!!lock?.ttl && moment(lock.ttl).unix() < now.unix()) {
+                    // Lock TTL is stored as Unix epoch seconds for DynamoDB expiry.
+                    // Passing that number to moment(value) interprets it as milliseconds
+                    // and makes every live lock look like it expired in January 1970.
+                    if (!!lock?.ttl && Number(lock.ttl) < now.unix()) {
                         // Try to delete expired lock and create a new one atomically
                         try {
                             logger.info('lock expired.');
@@ -127,27 +260,27 @@ async function checkAndRefreshAccessToken(
                 user.accessToken = accessToken;
                 user.refreshToken = refreshToken;
                 user.tokenExpiry = expires;
-                try {
-                    await user.save();
-                }
-                catch (error) {
-                    return handleDatabaseError(error, 'Error saving user');
-                }
-                if (newLock) {
-                    const deletionStartTime = moment();
-                    await newLock.delete();
-                    const deletionEndTime = moment();
-                    logger.info(`lock deleted in ${deletionEndTime.diff(deletionStartTime)}ms`);
-                }
+                await user.save();
                 const endRefreshTime = moment();
                 logger.info(`token refreshing finished in ${endRefreshTime.diff(startRefreshTime)}ms`);
             }
             catch (e) {
                 console.log('token refreshing failed', (e as any).stack);
                 if (newLock) {
-                    await newLock.delete();
+                    try {
+                        await newLock.delete();
+                    }
+                    catch (lockError) {
+                        logger.error('Failed to delete token refresh lock after refresh failure', { error: lockError });
+                    }
                 }
-                return null;
+                return recoverConcurrentlyRefreshedUser(e, user);
+            }
+            if (newLock) {
+                const deletionStartTime = moment();
+                await newLock.delete();
+                const deletionEndTime = moment();
+                logger.info(`lock deleted in ${deletionEndTime.diff(deletionStartTime)}ms`);
             }
         }
         // case: run withou token refresh lock
@@ -162,14 +295,9 @@ async function checkAndRefreshAccessToken(
             }
             catch (e) {
                 console.log('token refreshing failed', (e as any).stack);
-                return null;
+                return recoverConcurrentlyRefreshedUser(e, user);
             }
-            try {
-                await user.save();
-            }
-            catch (error) {
-                return handleDatabaseError(error, 'Error saving user');
-            }
+            await user.save();
             logger.info('token refreshing finished');
         }
 
@@ -179,5 +307,6 @@ async function checkAndRefreshAccessToken(
 
 export {
     checkAndRefreshAccessToken,
-    getOAuthApp
+    getOAuthApp,
+    useRedirectFollowingRequest
 };

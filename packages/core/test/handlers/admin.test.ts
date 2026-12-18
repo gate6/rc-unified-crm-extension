@@ -30,6 +30,10 @@ const { RingCentral } = require('../../lib/ringcentral');
 const { Connector } = require('../../models/dynamo/connectorSchema');
 const { sequelize } = require('../../models/sequelize');
 const { getHashValue } = require('../../lib/util');
+const {
+  userAutoMatchRuleCases,
+  incrementalUserMappingPersistenceCases,
+} = require('../data/userMappingCases');
 
 describe('Admin Handler', () => {
   beforeAll(async () => {
@@ -191,6 +195,51 @@ describe('Admin Handler', () => {
       // Assert
       const config = await AdminConfigModel.findByPk('hashed-existing');
       expect(config.userSettings).toEqual({ autoLogCalls: true, autoLogMessages: false });
+    });
+
+    test('keeps stored RingCX agent IDs when a legacy writer omits rcxAgentIds', async () => {
+      await AdminConfigModel.create({
+        id: 'hashed-legacy-write',
+        userMappings: [
+          { crmUserId: 'crm-1', rcExtensionId: ['ext-1', 'ext-2'], rcxAgentIds: { 'ext-1': ['9001'], 'ext-2': ['9002'] } },
+          { crmUserId: 'crm-2', rcExtensionId: ['ext-3'], rcxAgentIds: { 'ext-3': ['9003'] } }
+        ]
+      });
+
+      await adminHandler.upsertAdminSettings({
+        hashedRcAccountId: 'hashed-legacy-write',
+        adminSettings: {
+          userMappings: [
+            { crmUserId: 'crm-1', rcExtensionId: ['ext-1'] },
+            { crmUserId: 'crm-2', rcExtensionId: [] }
+          ]
+        }
+      });
+
+      const config = await AdminConfigModel.findByPk('hashed-legacy-write');
+      expect(config.userMappings).toEqual([
+        { crmUserId: 'crm-1', rcExtensionId: ['ext-1'], rcxAgentIds: { 'ext-1': ['9001'] } },
+        { crmUserId: 'crm-2', rcExtensionId: [] }
+      ]);
+    });
+
+    test('clears RingCX agent IDs that a writer explicitly empties', async () => {
+      await AdminConfigModel.create({
+        id: 'hashed-explicit-clear',
+        userMappings: [
+          { crmUserId: 'crm-1', rcExtensionId: ['ext-1'], rcxAgentIds: { 'ext-1': ['9001'] } }
+        ]
+      });
+
+      await adminHandler.upsertAdminSettings({
+        hashedRcAccountId: 'hashed-explicit-clear',
+        adminSettings: {
+          userMappings: [{ crmUserId: 'crm-1', rcExtensionId: ['ext-1'], rcxAgentIds: { 'ext-1': [] } }]
+        }
+      });
+
+      const config = await AdminConfigModel.findByPk('hashed-explicit-clear');
+      expect(config.userMappings).toEqual([{ crmUserId: 'crm-1', rcExtensionId: ['ext-1'] }]);
     });
   });
 
@@ -520,6 +569,86 @@ describe('Admin Handler', () => {
       expect(result).toEqual([]);
     });
 
+    test.each<[any]>(userAutoMatchRuleCases as [any][])(
+      'should apply the isolated $label rule',
+      async ({ crmUser, rcExtensions, expectedExtensionIds }) => {
+        const hashedRcAccountId = `hashed-get-${crmUser.id}`;
+        await AdminConfigModel.create({
+          id: hashedRcAccountId,
+          userMappings: [],
+        });
+        const user = {
+          id: 'mapping-rule-user',
+          platform: 'testCRM',
+          accessToken: 'mapping-api-key',
+          platformAdditionalInfo: {},
+        };
+        connectorRegistry.getConnector.mockReturnValue({
+          getAuthType: jest.fn().mockResolvedValue('apiKey'),
+          getBasicAuth: jest.fn().mockReturnValue('encoded-mapping-key'),
+          getUserList: jest.fn().mockResolvedValue([crmUser]),
+        });
+
+        const result = await adminHandler.getUserMapping({
+          user,
+          hashedRcAccountId,
+          rcExtensionList: rcExtensions,
+        });
+
+        expect(result).toHaveLength(1);
+        expect(result[0].rcUser.map(rcUser => rcUser.extensionId)).toEqual(expectedExtensionIds);
+        const persistedConfig = await AdminConfigModel.findByPk(hashedRcAccountId);
+        expect(persistedConfig.userMappings).toEqual(
+          expectedExtensionIds.length > 0
+            ? [{ crmUserId: String(crmUser.id), rcExtensionId: expectedExtensionIds }]
+            : [],
+        );
+      },
+    );
+
+    test.each<[any]>(incrementalUserMappingPersistenceCases as [any][])(
+      'should persist $label',
+      async ({
+        label,
+        initialMappings,
+        crmUsers,
+        rcExtensions,
+        expectedResultExtensionIdsByCrmUser,
+        expectedPersistedMappings,
+      }) => {
+        const hashedRcAccountId = `hashed-persistence-${label}`;
+        await AdminConfigModel.create({
+          id: hashedRcAccountId,
+          userMappings: initialMappings,
+        });
+        const user = {
+          id: 'mapping-persistence-user',
+          platform: 'testCRM',
+          accessToken: 'mapping-api-key',
+          platformAdditionalInfo: {},
+        };
+        connectorRegistry.getConnector.mockReturnValue({
+          getAuthType: jest.fn().mockResolvedValue('apiKey'),
+          getBasicAuth: jest.fn().mockReturnValue('encoded-mapping-key'),
+          getUserList: jest.fn().mockResolvedValue(crmUsers),
+        });
+
+        const result = await adminHandler.getUserMapping({
+          user,
+          hashedRcAccountId,
+          rcExtensionList: rcExtensions,
+        });
+
+        for (const mappingResult of result) {
+          expect(mappingResult.rcUser.map(rcUser => rcUser.extensionId)).toEqual(
+            expectedResultExtensionIdsByCrmUser[mappingResult.crmUser.id],
+          );
+        }
+        const persistedConfig = await AdminConfigModel.findByPk(hashedRcAccountId);
+        expect(persistedConfig.userMappings).toEqual(expectedPersistedMappings);
+      },
+    );
+
     test('should map CRM users to RC extensions', async () => {
       // Arrange
       await AdminConfigModel.create({
@@ -611,6 +740,146 @@ describe('Admin Handler', () => {
       // Assert
       expect(result).toHaveLength(1);
       expect(result[0].rcUser[0].extensionId).toBe('ext-existing');
+    });
+
+    describe('RingCX agent IDs', () => {
+      const user = {
+        id: 'agent-mapping-user',
+        platform: 'testCRM',
+        accessToken: 'token',
+        platformAdditionalInfo: {}
+      };
+
+      function mockCrmUsers(crmUsers) {
+        connectorRegistry.getConnector.mockReturnValue({
+          getAuthType: jest.fn().mockResolvedValue('apiKey'),
+          getBasicAuth: jest.fn().mockReturnValue('base64'),
+          getUserList: jest.fn().mockResolvedValue(crmUsers)
+        });
+      }
+
+      test('returns discovered agent IDs on rcUser and stores them on new mappings', async () => {
+        await AdminConfigModel.create({ id: 'hashed-agent-new', userMappings: [] });
+        mockCrmUsers([
+          { id: 'crm-1', name: 'John Doe', email: 'john@example.com' },
+          { id: 'crm-2', name: 'Bob Wilson', email: 'bob@example.com' }
+        ]);
+
+        const result = await adminHandler.getUserMapping({
+          user,
+          hashedRcAccountId: 'hashed-agent-new',
+          rcExtensionList: [
+            { id: 'ext-1', name: 'John Doe', email: 'john@example.com', agentIds: [9001, '9002', '9001'] },
+            { id: 'ext-2', name: 'Bob Wilson', email: 'bob@example.com', agentIds: [] }
+          ]
+        });
+
+        expect(result.find(m => m.crmUser.id === 'crm-1').rcUser[0].agentIds).toEqual(['9001', '9002']);
+        expect(result.find(m => m.crmUser.id === 'crm-2').rcUser[0].agentIds).toEqual([]);
+        const persistedConfig = await AdminConfigModel.findByPk('hashed-agent-new');
+        expect(persistedConfig.userMappings).toEqual([
+          { crmUserId: 'crm-1', rcExtensionId: ['ext-1'], rcxAgentIds: { 'ext-1': ['9001', '9002'] } },
+          { crmUserId: 'crm-2', rcExtensionId: ['ext-2'] }
+        ]);
+      });
+
+      test('keeps stored agent IDs for existing mappings when the extension list has no agentIds', async () => {
+        await AdminConfigModel.create({
+          id: 'hashed-agent-stored',
+          userMappings: [
+            { crmUserId: 'crm-1', rcExtensionId: ['ext-1', 'ext-2'], rcxAgentIds: { 'ext-1': ['9001'] } }
+          ]
+        });
+        mockCrmUsers([{ id: 'crm-1', name: 'John Doe', email: 'john@example.com' }]);
+
+        const result = await adminHandler.getUserMapping({
+          user,
+          hashedRcAccountId: 'hashed-agent-stored',
+          rcExtensionList: [
+            { id: 'ext-1', name: 'John Doe', email: 'john@example.com' },
+            { id: 'ext-2', name: 'John Desk', email: 'desk@example.com' }
+          ]
+        });
+
+        expect(result[0].rcUser.map(rcUser => rcUser.agentIds)).toEqual([['9001'], []]);
+      });
+
+      test('prefers discovered agent IDs over stored agent IDs for existing mappings', async () => {
+        await AdminConfigModel.create({
+          id: 'hashed-agent-discovered',
+          userMappings: [
+            { crmUserId: 'crm-1', rcExtensionId: ['ext-1'], rcxAgentIds: { 'ext-1': ['9001'] } }
+          ]
+        });
+        mockCrmUsers([{ id: 'crm-1', name: 'John Doe', email: 'john@example.com' }]);
+
+        const result = await adminHandler.getUserMapping({
+          user,
+          hashedRcAccountId: 'hashed-agent-discovered',
+          rcExtensionList: [{ id: 'ext-1', name: 'John Doe', email: 'john@example.com', agentIds: ['9005'] }]
+        });
+
+        expect(result[0].rcUser[0].agentIds).toEqual(['9005']);
+      });
+
+      test('reinitializeUserMapping stores discovered agent IDs', async () => {
+        mockCrmUsers([{ id: 'crm-1', name: 'John Doe', email: 'john@example.com' }]);
+
+        const result = await adminHandler.reinitializeUserMapping({
+          user,
+          hashedRcAccountId: 'hashed-agent-reinit',
+          rcExtensionList: [{ id: 'ext-1', name: 'John Doe', email: 'john@example.com', agentIds: ['9001'] }]
+        });
+
+        expect(result[0].rcUser[0].agentIds).toEqual(['9001']);
+        const persistedConfig = await AdminConfigModel.findByPk('hashed-agent-reinit');
+        expect(persistedConfig.userMappings).toEqual([
+          { crmUserId: 'crm-1', rcExtensionId: ['ext-1'], rcxAgentIds: { 'ext-1': ['9001'] } }
+        ]);
+      });
+
+      test('reinitializeUserMapping keeps stored agent IDs when the extension list has no agentIds', async () => {
+        await AdminConfigModel.create({
+          id: 'hashed-agent-reinit-keep',
+          userMappings: [
+            { crmUserId: 'crm-old', rcExtensionId: ['ext-1'], rcxAgentIds: { 'ext-1': ['9001'] } }
+          ]
+        });
+        mockCrmUsers([{ id: 'crm-1', name: 'John Doe', email: 'john@example.com' }]);
+
+        const result = await adminHandler.reinitializeUserMapping({
+          user,
+          hashedRcAccountId: 'hashed-agent-reinit-keep',
+          rcExtensionList: [{ id: 'ext-1', name: 'John Doe', email: 'john@example.com' }]
+        });
+
+        expect(result[0].rcUser[0].agentIds).toEqual(['9001']);
+        const persistedConfig = await AdminConfigModel.findByPk('hashed-agent-reinit-keep');
+        expect(persistedConfig.userMappings).toEqual([
+          { crmUserId: 'crm-1', rcExtensionId: ['ext-1'], rcxAgentIds: { 'ext-1': ['9001'] } }
+        ]);
+      });
+
+      test('reinitializeUserMapping clears stored agent IDs when discovery found none', async () => {
+        await AdminConfigModel.create({
+          id: 'hashed-agent-reinit-clear',
+          userMappings: [
+            { crmUserId: 'crm-1', rcExtensionId: ['ext-1'], rcxAgentIds: { 'ext-1': ['9001'] } }
+          ]
+        });
+        mockCrmUsers([{ id: 'crm-1', name: 'John Doe', email: 'john@example.com' }]);
+
+        await adminHandler.reinitializeUserMapping({
+          user,
+          hashedRcAccountId: 'hashed-agent-reinit-clear',
+          rcExtensionList: [{ id: 'ext-1', name: 'John Doe', email: 'john@example.com', agentIds: [] }]
+        });
+
+        const persistedConfig = await AdminConfigModel.findByPk('hashed-agent-reinit-clear');
+        expect(persistedConfig.userMappings).toEqual([
+          { crmUserId: 'crm-1', rcExtensionId: ['ext-1'] }
+        ]);
+      });
     });
   });
 
@@ -892,6 +1161,39 @@ describe('Admin Handler', () => {
         rcExtensionList: []
       })).resolves.toEqual([]);
     });
+
+    test.each<[any]>(userAutoMatchRuleCases as [any][])(
+      'reinitializeUserMapping should apply the isolated $label rule',
+      async ({ crmUser, rcExtensions, expectedExtensionIds }) => {
+        const hashedRcAccountId = `hashed-reinitialize-${crmUser.id}`;
+        const user = {
+          id: 'reinitialize-rule-user',
+          platform: 'testCRM',
+          accessToken: 'mapping-api-key',
+          platformAdditionalInfo: {},
+        };
+        connectorRegistry.getConnector.mockReturnValue({
+          getAuthType: jest.fn().mockResolvedValue('apiKey'),
+          getBasicAuth: jest.fn().mockReturnValue('encoded-mapping-key'),
+          getUserList: jest.fn().mockResolvedValue([crmUser]),
+        });
+
+        const result = await adminHandler.reinitializeUserMapping({
+          user,
+          hashedRcAccountId,
+          rcExtensionList: rcExtensions,
+        });
+
+        expect(result).toHaveLength(1);
+        expect(result[0].rcUser.map(rcUser => rcUser.extensionId)).toEqual(expectedExtensionIds);
+        const persistedConfig = await AdminConfigModel.findByPk(hashedRcAccountId);
+        expect(persistedConfig.userMappings).toEqual(
+          expectedExtensionIds.length > 0
+            ? [{ crmUserId: String(crmUser.id), rcExtensionId: expectedExtensionIds }]
+            : [],
+        );
+      },
+    );
 
     test('reinitializeUserMapping returns empty mappings when proxy config does not expose getUserList', async () => {
       const baseUser = {

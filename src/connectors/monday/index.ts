@@ -6,6 +6,7 @@ const { initModels } = require('../servicenow-models/init-models');
 const { sequelize } = require('../servicenow-models/sequelize');
 const { UserModel } = require('@app-connect/core/models/userModel');
 const phoneWriteback = require('../shared/phoneWriteback');
+const userMapping = require('../shared/userMapping');
 const { trackAnalytics } = require('../shared/analytics');
 const models = sequelize ? initModels(sequelize) : null;
 const FormData = require('form-data')
@@ -14,6 +15,7 @@ const AWS = require('aws-sdk');
 
 const licenseHelper = require('../shared/license');
 const apiLog = require('../shared/apiLogger');
+const ace = require('../shared/aceInsights');
 
 const MONDAY_API_URL = process.env.MONDAY_API_URL;
 const columnIdCache = new Map();
@@ -722,10 +724,14 @@ async function getPhoneColumnId({ accessToken, boardId, operation = 'getPhoneCol
 }
 
 function parseMondayCallLogBody(body = '') {
-  const normalized = body
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/?[^>]+(>|$)/g, '')
-    .trim()
+  // Take the ACE block out first: the regexes below are unanchored ("Transcript:", "Result:"),
+  // so ACE text ("ACE Transcript:", "Agent: ...") would otherwise be read as this log's fields.
+  const { text: normalized, insights: aceInsights } = ace.extractAceInsights(
+    body
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/?[^>]+(>|$)/g, '')
+      .trim()
+  )
 
   const subjectMatch = normalized.match(/Subject:\s*(.*?)(?:\n|$)/)
   let subject = subjectMatch ? subjectMatch[1].trim() : ''
@@ -762,6 +768,7 @@ function parseMondayCallLogBody(body = '') {
   const rcUserName = normalized.match(/RingCentral Username:\s*(.*?)(?:\n|$)/)?.[1]?.trim() || ''
   const rcPhoneNumber = normalized.match(/RingCentral Phone Number:\s*(.*?)(?:\n|$)/)?.[1]?.trim() || ''
   const contactNumber = normalized.match(/Contact Number:\s*(.*?)(?:\n|$)/)?.[1]?.trim() || ''
+  const assignedAgent = normalized.match(/Assigned Agent:\s*(.*?)(?:\n|$)/)?.[1]?.trim() || ''
 
   return {
     subject,
@@ -778,8 +785,16 @@ function parseMondayCallLogBody(body = '') {
     rcUserName,
     rcPhoneNumber,
     contactNumber,
+    aceInsights,
+    assignedAgent,
     normalizedBody: normalized
   }
+}
+
+// Monday update bodies are HTML lines joined with <br>; the ACE block is built as plain text.
+function buildMondayAceSection(user, insights) {
+  const block = ace.buildAceBlock({ user, insights, clean: text => stripMarkdownBold(String(text)).replace(/\n+$/, '') })
+  return block ? block.replace(/\r?\n/g, '<br>') : ''
 }
 
 async function searchBoardByPhone({ accessToken, boardId, phoneColumnId, phone, operation = 'findContact' }) {
@@ -1194,6 +1209,23 @@ async function createContact({ phoneNumber, newContactName, accessToken, authHea
   }
 }
 
+// Name for the log's "Assigned Agent:" line when a log is made on behalf of an agent (server-side
+// logging / admin-assigned). Monday updates are always authored by the connected user and the API
+// can't set another author, so the mapped agent is named in the text instead. Returns '' when the
+// log isn't assigned or the agent has no mapping.
+async function getAssignedAgentName({ accessToken, additionalSubmission, hashedAccountId }) {
+  const crmUserId = await userMapping.getAssignedCrmUserId({ additionalSubmission, hashedAccountId })
+  if (!crmUserId) return ''
+  try {
+    const res = await mondayRequest(accessToken, 'query ($ids: [ID!]) { users(ids: $ids) { id name } }', { ids: [String(crmUserId)] }, { operation: 'getAssignedAgentName' })
+    const name = res?.data?.users?.[0]?.name
+    if (name) return name
+  } catch (e) {
+    console.warn('[Monday] Failed to read assigned agent name:', e.message)
+  }
+  return `Monday user ${crmUserId}`
+}
+
 async function getMondayUserName(user) {
   if (!user || !user.id || !models || !models.customer) return '';
   try {
@@ -1210,7 +1242,7 @@ async function getMondayUserName(user) {
   return '';
 }
 
-async function createCallLog({ contactInfo, callLog, note, aiNote, transcript, accessToken, authHeader, user }) {
+async function createCallLog({ contactInfo, callLog, note, aiNote, transcript, accessToken, authHeader, user, additionalSubmission, hashedAccountId, ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink }) {
   apiLog.logStart('Monday', 'createCallLog', { contactId: contactInfo?.id, direction: callLog?.direction, duration: callLog?.duration, sessionId: callLog?.sessionId, hasRecording: !!callLog?.recording?.downloadUrl });
   const licenseError = await validateLicenseOrFail(user, 'createCallLog');
   if (licenseError) return licenseError;
@@ -1252,6 +1284,10 @@ async function createCallLog({ contactInfo, callLog, note, aiNote, transcript, a
   if (transcript && (user.userSettings?.addCallLogTranscript?.value ?? true)) {
     sections.push(`Transcript:<br>${transcript.replace(/\r?\n/g, '<br>')}`)
   }
+  const aceSection = buildMondayAceSection(user, ace.pickAceInsights({ ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink }))
+  if (aceSection) {
+    sections.push(aceSection)
+  }
 
   const optionalSections = sections.join("<br><br>")
 
@@ -1274,6 +1310,10 @@ async function createCallLog({ contactInfo, callLog, note, aiNote, transcript, a
   const rcUserName = rcNameFromLog || mondayUserName || '';
   if (rcUserName && (user.userSettings?.addRingCentralUserName?.value ?? true)) {
     headerLines.push(`RingCentral Username: ${rcUserName}`);
+  }
+  const assignedAgentName = await getAssignedAgentName({ accessToken: resolvedAccessToken, additionalSubmission, hashedAccountId })
+  if (assignedAgentName) {
+    headerLines.push(`Assigned Agent: ${assignedAgentName}`);
   }
   // We don't have additionalSubmission in Monday's createCallLog signature yet, but we can extract rcPhone
   // from callLog if it's there.
@@ -1389,7 +1429,7 @@ async function uploadCallRecording({ accessToken, user, itemId, recordingLink, o
   }
 }
 
-async function updateCallLog({ existingCallLog, recordingLink, recordingDownloadLink, note, aiNote, transcript, accessToken, authHeader, user, subject, duration, startTime, result }) {
+async function updateCallLog({ existingCallLog, recordingLink, recordingDownloadLink, note, aiNote, transcript, accessToken, authHeader, user, subject, duration, startTime, result, ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink }) {
   const licenseError = await validateLicenseOrFail(user, 'updateCallLog');
   if (licenseError) return licenseError;
 
@@ -1478,6 +1518,10 @@ async function updateCallLog({ existingCallLog, recordingLink, recordingDownload
   if (effectiveTranscript && (user.userSettings?.addCallLogTranscript?.value ?? true)) {
     sections.push(`Transcript:<br>${effectiveTranscript.replace(/\r?\n/g, '<br>')}`)
   }
+  const aceSection = buildMondayAceSection(user, ace.mergeAceInsights(parsed.aceInsights, ace.pickAceInsights({ ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink })))
+  if (aceSection) {
+    sections.push(aceSection)
+  }
 
   let startTimeToUse = parsed.startTime
   let endTimeToUse = parsed.endTime
@@ -1507,6 +1551,10 @@ async function updateCallLog({ existingCallLog, recordingLink, recordingDownload
   }
   if (effectiveRcUserName && (user.userSettings?.addRingCentralUserName?.value ?? true)) {
     headerLines.push(`RingCentral Username: ${effectiveRcUserName}`);
+  }
+  // Keep the agent the log was assigned to when it was created.
+  if (parsed.assignedAgent) {
+    headerLines.push(`Assigned Agent: ${parsed.assignedAgent}`);
   }
   if (effectiveRcPhoneNumber && (user.userSettings?.addRingCentralNumber?.value ?? true)) {
     headerLines.push(`RingCentral Phone Number: ${effectiveRcPhoneNumber}`);
@@ -1704,7 +1752,7 @@ async function upsertCallDisposition({ existingCallLog }) {
   return { logId: existingCallLog.thirdPartyLogId }
 }
 
-async function createMessageLog({ user, contactInfo, message, recordingLink, recordingDownloadLink, faxDocLink, faxDownloadLink, accessToken }) {
+async function createMessageLog({ user, contactInfo, message, recordingLink, recordingDownloadLink, faxDocLink, faxDownloadLink, accessToken, additionalSubmission, hashedAccountId }) {
   apiLog.logStart('Monday', 'createMessageLog', { contactId: contactInfo?.id, direction: message?.direction, hasRecording: !!recordingLink, hasRecordingDownloadLink: !!recordingDownloadLink, hasFax: !!faxDocLink });
   const licenseError = await validateLicenseOrFail(user, 'createMessageLog');
   if (licenseError) return licenseError;
@@ -1738,6 +1786,15 @@ async function createMessageLog({ user, contactInfo, message, recordingLink, rec
 
   else if (messageType === "Fax") {
     body = `Fax from ${contactInfo.name}<br><br>Document:<br>${faxDocLink}`
+  }
+
+  // Logged on behalf of an agent: name the mapped Monday user right under the title line.
+  const assignedAgentName = await getAssignedAgentName({ accessToken: resolvedAccessToken, additionalSubmission, hashedAccountId })
+  if (assignedAgentName) {
+    const firstBreak = body.indexOf('<br>')
+    body = firstBreak === -1
+      ? `${body}<br>Assigned Agent: ${assignedAgentName}`
+      : `${body.slice(0, firstBreak)}<br>Assigned Agent: ${assignedAgentName}${body.slice(firstBreak)}`
   }
 
   const res = await mondayRequest(
@@ -2009,10 +2066,35 @@ async function updateMessageLog({ user, contactInfo, existingMessageLog, message
   }
 }
 
-async function getUserList() {
-  return {
-    successful: true,
-    userList: []
+// Admin "User mapping": the account's active monday users (guests excluded), matched by core to
+// RingCentral extensions by email or name. Core stores the result in adminConfigs.userMappings.
+// Core iterates the return value, so it must be an array (also on failure).
+async function getUserList({ user, authHeader }) {
+  apiLog.logStart('Monday', 'getUserList', {})
+  // Tried in order until one is accepted. Some accounts reject the arguments or the extra fields,
+  // so each step asks for less; guests and disabled users are filtered below when the fields exist.
+  const queries = [
+    'query { users(kind: non_guests, limit: 1000) { id name email enabled } }',
+    'query { users { id name email enabled is_guest } }',
+    'query { users { id name email } }'
+  ]
+  try {
+    const accessToken = authHeader?.replace('Bearer ', '') || user?.accessToken
+    let res
+    for (const query of queries) {
+      res = await mondayRequest(accessToken, query, {}, { operation: 'getUserList' })
+      if (!res?.errors?.length) break
+      console.warn('[Monday] getUserList query failed:', query, JSON.stringify(res.errors))
+    }
+    assertNoGraphqlErrors(res, 'getUserList')
+    const userList = (res?.data?.users || [])
+      .filter(u => u.enabled !== false && u.is_guest !== true)
+      .map(u => ({ id: u.id, name: u.name || u.email || String(u.id), email: u.email || '' }))
+    apiLog.logSuccess('Monday', 'getUserList', { count: userList.length })
+    return userList
+  } catch (error) {
+    console.error('[Monday] Failed to fetch user list:', error?.response?.data || error.message)
+    throw userMapping.userListError('Monday', error)
   }
 }
 

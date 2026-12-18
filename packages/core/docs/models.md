@@ -6,7 +6,12 @@ The package uses Sequelize for durable application data and Dynamoose for select
 
 ### `models/sequelize.ts`
 
-Creates the shared Sequelize instance from `DATABASE_URL`. SQLite URLs use the SQLite dialect. Postgres URLs use the Postgres dialect, with SSL disabled for localhost database hosts and enabled for other hosts unless `DATABASE_SSL` is set.
+Creates the shared Sequelize instance from `AC_DATABASE_URL`, falling back to
+`DATABASE_URL` for backward compatibility. When both are set, `AC_DATABASE_URL` wins
+and a warning is emitted. Startup logging identifies the selected database target but
+omits credentials and URL query parameters. SQLite URLs use the SQLite dialect.
+Postgres URLs use the Postgres dialect, with SSL disabled for localhost database hosts
+and enabled for other hosts unless `DATABASE_SSL` is set.
 
 ### `models/userModel.ts`
 
@@ -67,7 +72,7 @@ Stores account-level admin configuration.
 | `adminAccessToken` | RingCentral admin access token |
 | `adminRefreshToken` | RingCentral admin refresh token |
 | `adminTokenExpiry` | Admin token expiry |
-| `userMappings` | JSON mapping between CRM users and RingCentral extensions |
+| `userMappings` | JSON mapping between CRM users and RingCentral extensions: `{ crmUserId, rcExtensionId: string[], rcxAgentIds?: { [rcExtensionId]: string[] } }`. `rcxAgentIds` holds the RingCX agent IDs of each mapped extension, so a log that names only a RingCX agent (`additionalSubmission.adminAssignedUserRcxAgentId`) can still find its CRM user. `POST /admin/settings` replaces the array, but a mapping that omits an extension's `rcxAgentIds` entry keeps the agent IDs stored for that extension while it stays mapped (older extension and console builds never send them); an explicit `[]` for an extension, or `rcxAgentIds: null` for the whole mapping, clears them |
 
 ### `models/cacheModel.ts`
 
@@ -79,8 +84,8 @@ Stores temporary task state, mainly for async plugin work.
 | `status` | Task status such as `pending`, `initialized`, `completed`, or `failed` |
 | `userId` | Owning user |
 | `cacheKey` | Logical task family. Async plugin tasks use `asyncPluginTask-<pluginId>`. |
-| `data` | Optional task payload. Async plugin tasks keep callback URL, plugin id, call-log lookup fields, original plugin input, and failure `message` when a callback fails. |
-| `expiry` | Cleanup cutoff. Async plugin callback tasks expire after one week. |
+| `data` | Optional task payload. Pending async plugin tasks keep callback URL, plugin id, log lookup fields, original input, and analytics context. Terminal tasks keep minimal analytics context/log type and an optional failure `message`. |
+| `expiry` | Cleanup cutoff. Async plugin callback tasks expire after one week; completed/failed tasks remain until then to suppress duplicate callbacks. Cleanup records timeout for overdue pending/processing tasks. |
 
 ### `models/accountDataModel.ts`
 
@@ -95,10 +100,14 @@ Composite primary key:
 Main usage in current code:
 
 - cached contact lookups keyed as `contact-${phoneNumber}`
+- connector account-level data (for example Pipedrive `activityTypes`, Bullhorn `bullhornData`), keyed by the data key registered in the connector's `accountData` table
 
-Helper export:
+Helper exports from `lib/accountData.ts`:
 
-- `getOrRefreshAccountData()` which returns cached data unless `forceRefresh` is set
+- `getAccountData()` returns cached data unless it is older than the descriptor's `ttlMs` (default 24 hours) or `forceRefresh` is set. It serves stale data when a refresh fails.
+- `getAccountDataKeys()` lists the data keys a connector registered.
+- See [Account-level data](../../../docs/developers/account-level-data.md) for the connector-facing guide.
+- Account-data descriptors can set `mergePartialResult: true` when individual object properties are fetched independently. Successful properties then replace cached values, while omitted failed properties retain their last known good values.
 
 ### `models/callDownListModel.ts`
 

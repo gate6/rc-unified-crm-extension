@@ -1,4 +1,244 @@
 {
+    "2.1.7": {
+        "global": [
+            {
+                "type": "Fix",
+                "description": "App Connect avoids creating duplicate CRM logs when the same call arrives with different session ID formats."
+            },
+            {
+                "type": "New",
+                "description": "Admins can set up automatic server-side logging for RingCX calls in Universal Logging."
+            },
+            {
+                "type": "Fix",
+                "description": "RingCX calls save from wrap-up when one-time logging is enabled."
+            },
+            {
+                "type": "Fix",
+                "description": "When a RingCX call is already logged, wrap-up updates the existing log and warns agents about changes it could not save."
+            },
+            {
+                "type": "Better",
+                "description": "Admins can search user mappings by RingCX agent ID. Editing a mapping preserves its saved agent IDs."
+            },
+            {
+                "type": "Better",
+                "description": "Connectors can hide screen-pop settings and the related contact and call log buttons."
+            }
+        ]
+    },
+    "2.0.7": {
+        "global": [
+            {
+                "type": "Fix",
+                "description": "App Connect avoids creating duplicate CRM logs when the same call arrives with different session ID formats."
+            },
+            {
+                "type": "Fix",
+                "description": "The in-call note button and drawer stay accessible above the dialer in the extension popup."
+            }
+        ]
+    },
+    "2.1.6": {
+        "global": [
+            {
+                "type": "Fix",
+                "description": "Opening the manual logging form during a connected or held call no longer waits for a completed call record."
+            },
+            {
+                "type": "Fix",
+                "description": "Automatically created placeholder contacts open when the open-contact-after-creation setting is enabled."
+            },
+            {
+                "type": "Fix",
+                "description": "Asynchronous plugin callbacks avoid duplicate processing and detect failed CRM updates."
+            },
+            {
+                "type": "Better",
+                "description": "Improved security for plugin connections, server responses, and server dependencies."
+            },
+            {
+                "type": "New",
+                "description": "RingCX wrap-up displays the CRM call logging form without leaving the wrap-up page and reports save failures."
+            }
+        ]
+    },
+    "2.0.6": {
+        "global": [
+            {
+                "type": "Fix",
+                "description": "Opening the manual logging form during a connected or held call no longer waits for a completed call record."
+            },
+            {
+                "type": "Fix",
+                "description": "Automatically created placeholder contacts open when the open-contact-after-creation setting is enabled."
+            },
+            {
+                "type": "Fix",
+                "description": "Asynchronous plugin callbacks avoid duplicate processing and detect failed CRM updates."
+            },
+            {
+                "type": "Better",
+                "description": "Improved security for plugin connections, server responses, and server dependencies."
+            }
+        ]
+    },
+    "2.1.5": {
+        "global": [
+            {
+                "type": "Fix",
+                "description": "CRM sign-in callbacks handle non-JSON state correctly, and failed plugin authorization shows a warning without continuing through CRM sign-in."
+            },
+            {
+                "type": "Fix",
+                "description": "Background call and message logging no longer repeatedly display the CRM connection warning during a session."
+            },
+            {
+                "type": "Better",
+                "description": "Automatic SMS, voicemail, and fax logging follows unknown-contact and multiple-contact preferences, including the earliest-created contact option."
+            },
+            {
+                "type": "Better",
+                "description": "Selected SMS logging is available across CRM platforms when enabled in user or administrator settings."
+            },
+            {
+                "type": "Better",
+                "description": "Contact widgets load through the dedicated getContactWidget interface when opened or refreshed, keeping contact matching separate from widget content."
+            }
+        ]
+    },
+    "2.0.5": {
+        "global": [
+            {
+                "type": "Fix",
+                "description": "CRM sign-in callbacks handle non-JSON state correctly, and failed plugin authorization shows a warning without continuing through CRM sign-in."
+            },
+            {
+                "type": "Fix",
+                "description": "Background call and message logging no longer repeatedly display the CRM connection warning during a session."
+            },
+            {
+                "type": "Better",
+                "description": "Automatic SMS, voicemail, and fax logging follows unknown-contact and multiple-contact preferences, including the earliest-created contact option."
+            }
+        ]
+    },
+    "2.1.4": {
+        "global": [
+            {
+                "type": "New",
+                "description": "Connectors can show a contact widget in the phone's side panel during calls by implementing the new getContactWidget interface."
+            },
+            {
+                "type": "Better",
+                "description": "Plugins installed on an account now pick up newly published plugin versions automatically."
+            },
+            {
+                "type": "Better",
+                "description": "Appointment creation and update now accept string contact IDs."
+            }
+        ]
+    },
+    "2.0.4": {
+        "global": [
+            {
+                "type": "Better",
+                "description": "Plugins installed on an account now pick up newly published plugin versions automatically."
+            },
+            {
+                "type": "Better",
+                "description": "Appointment creation and update now accept string contact IDs."
+            }
+        ]
+    },
+    "1.7.44": {
+        "global": [
+            {
+                "type": "Better",
+                "description": "Added AC_DATABASE_URL to prevent conflicts with generic database environment variables while retaining DATABASE_URL compatibility."
+            },
+            {
+                "type": "Better",
+                "description": "Added safe startup logging for the selected database target."
+            }
+        ]
+    },
+    "1.7.43": {
+        "global": [
+            {
+                "type": "Fix",
+                "description": "OAuth failure handleing"
+            }
+        ]
+    },
+    "1.7.42": {
+        "global": [
+            {
+                "type": "New",
+                "description": "Dynamic managed authentication options"
+            },
+            {
+                "type": "Better",
+                "description": "Proxy connector request failure logging"
+            },
+            {
+                "type": "Fix",
+                "description": "Unstable user session"
+            },
+            {
+                "type": "Fix",
+                "description": "Plugin admin setting page cannot be opened"
+            },
+            {
+                "type": "Fix",
+                "description": "Apply admin plugin configuration overrides immediately"
+            }
+        ]
+    },
+    "1.7.41": {
+        "global": [
+            {
+                "type": "New",
+                "description": "Account data share"
+            },
+            {
+                "type": "Better",
+                "description": "Call logs for voicemail now logs voicemail url"
+            },
+            {
+                "type": "Fix",
+                "description": "Meeting time format issue"
+            }
+        ]
+    },
+    "1.7.40": {
+        "global": [
+            {
+                "type": "Fix",
+                "description": "Get implemented interface in time"
+            },
+            {
+                "type": "Fix",
+                "description": "On log page, single search contact option becomes button"
+            }
+        ]
+    },
+    "1.7.39": {
+        "global": [
+            {
+                "type": "New",
+                "description": "AI notes support different languages"
+            }
+        ]
+    },
+    "1.7.38": {
+        "global": [
+            {
+                "type": "Fix",
+                "description": "Security patches"
+            }
+        ]
+    },
     "1.7.37": {
         "global": [
             {

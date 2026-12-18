@@ -25,3 +25,15 @@ Run the App Connect Server E2E smoke suite from the repository root:
 ```bash
 npm run test:e2e
 ```
+
+## ServiceNow: linking calls to CSM cases
+
+Linking logged calls to Customer Service (CSM) cases is turned on per company and is off by default.
+
+- **Per-company switch:** the `caseLinking` column on the ServiceNow `companies` table. A migration adds it automatically when the server starts (`src/connectors/servicenow-models/migrations.ts`), so no manual database change is needed. To turn it on for a company (Postgres):
+
+  ```sql
+  UPDATE companies SET "caseLinking" = true WHERE id = <company id>;
+  ```
+
+- **Optional environment variable:** `SERVICENOW_CASE_RECENT_CLOSED_DAYS` (default `3`) sets how many days a closed or resolved case can still receive calls when the contact has no open case.

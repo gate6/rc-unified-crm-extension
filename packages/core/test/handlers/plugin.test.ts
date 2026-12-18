@@ -14,20 +14,32 @@ jest.mock('axios');
 const pluginHandler = require('../../handlers/plugin');
 const { CacheModel } = require('../../models/cacheModel');
 const { AccountDataModel } = require('../../models/accountDataModel');
+const { AdminConfigModel } = require('../../models/adminConfigModel');
 const axios = require('axios');
 const { sequelize } = require('../../models/sequelize');
 const logger = require('../../lib/logger');
+const originalNodeEnv = process.env.NODE_ENV;
+const {
+  pluginManifestAccessCases,
+  pluginLicenseCases,
+} = require('../data/pluginServiceCases');
 
 describe('Plugin Handler', () => {
+  beforeEach(() => { process.env.NODE_ENV = 'production'; });
   beforeAll(async () => {
     process.env.HASH_KEY = 'unit-test-hash-key';
     await CacheModel.sync({ force: true });
     await AccountDataModel.sync({ force: true });
+    await AdminConfigModel.sync({ force: true });
   });
 
   afterEach(async () => {
+    if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = originalNodeEnv;
+    pluginHandler.clearPluginManifestRefreshCache();
     await CacheModel.destroy({ where: {} });
     await AccountDataModel.destroy({ where: {} });
+    await AdminConfigModel.destroy({ where: {} });
     jest.clearAllMocks();
     jest.restoreAllMocks();
   });
@@ -37,6 +49,31 @@ describe('Plugin Handler', () => {
   });
 
   describe('registerPluginAccount', () => {
+    test('registers and invokes the license endpoint of a local HTTP plugin in development', async () => {
+      process.env.NODE_ENV = 'development';
+      const manifest = { endpointUrl: 'http://localhost:6067/plugin', userRegisterEndpointUrl: 'http://localhost:6067/register', licenseStatusUrl: 'http://localhost:6067/license', tokenSyncUrl: 'http://localhost:6067/token' };
+      axios.get.mockResolvedValueOnce({ data: { platforms: { sample: manifest } } });
+      axios.post.mockResolvedValueOnce({ data: { jwtToken: 'opaque-token' } });
+      await expect(pluginHandler.registerPluginAccount({ pluginId: 'local', pluginName: 'sample', pluginAccess: 'private', ownerRcAccountId: 'local-account', rcAccessToken: 'rc-token', rcAccountId: 'local-account' }))
+        .resolves.toMatchObject({ successful: true });
+      expect(axios.post).toHaveBeenCalledWith(manifest.userRegisterEndpointUrl, { rcAccessToken: 'rc-token', rcAccountId: 'local-account' }, expect.anything());
+      axios.get.mockResolvedValueOnce({ data: { licenseStatus: true } });
+      await expect(pluginHandler.getPluginLicenseStatus({ rcAccountId: 'local-account', pluginId: 'local' })).resolves.toEqual({ licenseStatus: true });
+      expect(axios.get).toHaveBeenLastCalledWith(manifest.licenseStatusUrl, expect.objectContaining({ headers: { Authorization: 'Bearer opaque-token' } }));
+    });
+
+    test.each(['endpointUrl', 'userRegisterEndpointUrl', 'licenseStatusUrl', 'tokenSyncUrl'])
+      ('rejects a non-public %s before registration transfers credentials', async (field) => {
+        const manifest = { endpointUrl: 'https://plugins.example.com/run', userRegisterEndpointUrl: 'https://plugins.example.com/register' };
+        manifest[field] = 'https://127.0.0.1/private';
+        axios.get.mockResolvedValue({ data: { platforms: { sample: manifest } } });
+        axios.post.mockResolvedValue({ data: { jwtToken: 'opaque-token' } });
+        await expect(pluginHandler.registerPluginAccount({ pluginId: 'blocked', pluginName: 'sample', pluginAccess: 'public', rcAccessToken: 'rc-token', rcAccountId: 'account' }))
+          .rejects.toThrow(/public HTTPS/);
+        expect(axios.post).not.toHaveBeenCalled();
+        expect(await AccountDataModel.count()).toBe(0);
+      });
+
     test('should register plugin account and persist plugin jwt token in account data', async () => {
       const rcAccountId = '12345';
       const pluginId = 'sync-all-caps';
@@ -71,7 +108,8 @@ describe('Plugin Handler', () => {
         {
           rcAccessToken: 'rc-access-token',
           rcAccountId
-        }
+        },
+        expect.objectContaining({ proxy: false, httpsAgent: expect.anything() })
       );
 
       const accountData = await AccountDataModel.findOne({
@@ -189,6 +227,66 @@ describe('Plugin Handler', () => {
       })).toEqual({ queueId: 'q-1' });
     });
 
+    test('should resolve current admin overrides when handling a plugin request', async () => {
+      const user = {
+        rcAccountId: 'hashed-account-id',
+        userSettings: {
+          'plugin_plugin-one': {
+            customizable: true,
+            value: {
+              config: {
+                queueId: { value: 'user-queue', customizable: true },
+                region: { value: 'user-region', customizable: true }
+              }
+            }
+          }
+        }
+      };
+      await AdminConfigModel.create({
+        id: user.rcAccountId,
+        userSettings: {
+          'plugin_plugin-one': {
+            customizable: true,
+            value: {
+              config: {
+                queueId: { value: 'admin-queue', customizable: false },
+                region: { value: 'admin-region', customizable: true }
+              }
+            }
+          }
+        }
+      });
+
+      await expect(pluginHandler.getPluginConfigForUser({
+        user,
+        pluginId: 'plugin-one'
+      })).resolves.toEqual({
+        queueId: { value: 'admin-queue', customizable: false },
+        region: { value: 'user-region', customizable: true }
+      });
+
+      const adminConfig = await AdminConfigModel.findByPk(user.rcAccountId);
+      await adminConfig.update({
+        userSettings: {
+          'plugin_plugin-one': {
+            customizable: false,
+            value: {
+              config: {
+                queueId: { value: 'updated-admin-queue', customizable: false }
+              }
+            }
+          }
+        }
+      });
+
+      await expect(pluginHandler.getPluginConfigForUser({
+        user,
+        pluginId: 'plugin-one'
+      })).resolves.toEqual({
+        queueId: { value: 'updated-admin-queue', customizable: false }
+      });
+    });
+
     test('should update existing plugin data and log persist failures without throwing', async () => {
       await AccountDataModel.create({
         rcAccountId: '12345',
@@ -235,58 +333,192 @@ describe('Plugin Handler', () => {
     });
   });
 
-  describe('resolvePluginManifest', () => {
-    test('should load private manifests with owner account id and infer the platform key', async () => {
-      axios.get.mockResolvedValue({
+  describe('plugin snapshot refresh', () => {
+    const rcAccountId = '12345';
+    const pluginId = 'versioned-plugin';
+    const registration = { pluginAccess: 'public', pluginName: 'plugin.versioned' };
+
+    function publishedManifest(version: string, overrides: Record<string, unknown> = {}) {
+      return {
         data: {
+          version,
           platforms: {
-            'plugin.private': {
-              endpointUrl: 'https://plugins.example.com/private',
-              userRegisterEndpointUrl: 'https://plugins.example.com/private/register'
-            }
-          }
+            'plugin.versioned': {
+              endpointUrl: 'https://plugins.example.com/v2/plugin',
+              userRegisterEndpointUrl: 'https://plugins.example.com/v2/register',
+              supportedLogTypes: ['call', 'sms'],
+              ...overrides,
+            },
+          },
+        },
+      };
+    }
+
+    async function installSnapshot(data: Record<string, unknown>) {
+      await AccountDataModel.create({
+        rcAccountId,
+        platformName: pluginId,
+        dataKey: 'pluginData',
+        data: {
+          jwtToken: 'plugin-jwt-token',
+          version: '1.0.0',
+          endpointUrl: 'https://plugins.example.com/v1/plugin',
+          userRegisterEndpointUrl: 'https://plugins.example.com/v1/register',
+          supportedLogTypes: ['call'],
+          registration,
+          ...data,
+        },
+      });
+    }
+
+    async function storedSnapshot() {
+      const row = await AccountDataModel.findOne({
+        where: { rcAccountId, platformName: pluginId, dataKey: 'pluginData' },
+      });
+      return row.data;
+    }
+
+    test.each(['endpointUrl', 'userRegisterEndpointUrl', 'licenseStatusUrl', 'tokenSyncUrl'])
+      ('keeps the previous snapshot when a newer %s violates the network policy', async (field) => {
+        await installSnapshot({});
+        axios.get.mockResolvedValue(publishedManifest('2.0.0', { [field]: 'https://127.0.0.1/private' }));
+        const [plugin] = await pluginHandler.getPluginsFromRcAccountId({ rcAccountId });
+        expect(plugin.data.version).toBe('1.0.0');
+        expect((await storedSnapshot()).version).toBe('1.0.0');
+      });
+
+    test('refreshes a valid legacy manifest without an optional registration URL', async () => {
+      await installSnapshot({});
+      axios.get.mockResolvedValue(publishedManifest('2.0.0', { userRegisterEndpointUrl: undefined }));
+      const [plugin] = await pluginHandler.getPluginsFromRcAccountId({ rcAccountId });
+      expect(plugin.data.version).toBe('2.0.0');
+      expect(plugin.data.jwtToken).toBe('plugin-jwt-token');
+    });
+
+    test('should refresh the stored snapshot and keep the jwt when a newer version is published', async () => {
+      await installSnapshot({});
+      axios.get.mockResolvedValue(publishedManifest('2.0.0'));
+
+      const [plugin] = await pluginHandler.getPluginsFromRcAccountId({ rcAccountId });
+
+      expect(plugin.data.version).toBe('2.0.0');
+      expect(plugin.data.jwtToken).toBe('plugin-jwt-token');
+      expect(plugin.data.supportedLogTypes).toEqual(['call', 'sms']);
+      const stored = await storedSnapshot();
+      expect(stored.version).toBe('2.0.0');
+      expect(stored.endpointUrl).toBe('https://plugins.example.com/v2/plugin');
+      expect(stored.jwtToken).toBe('plugin-jwt-token');
+      expect(stored.registration).toEqual(registration);
+    });
+
+    test('should not rewrite the snapshot when the published version is unchanged', async () => {
+      await installSnapshot({});
+      axios.get.mockResolvedValue(publishedManifest('1.0.0'));
+
+      const [plugin] = await pluginHandler.getPluginsFromRcAccountId({ rcAccountId });
+
+      expect(plugin.data.endpointUrl).toBe('https://plugins.example.com/v1/plugin');
+      expect((await storedSnapshot()).endpointUrl).toBe('https://plugins.example.com/v1/plugin');
+    });
+
+    test('should refresh a legacy snapshot that has no stored version', async () => {
+      await installSnapshot({ version: undefined, registration: undefined });
+      axios.get.mockResolvedValue(publishedManifest('1.0.0'));
+
+      const [plugin] = await pluginHandler.getPluginsFromRcAccountId({ rcAccountId });
+
+      expect(plugin.data.version).toBe('1.0.0');
+      expect(plugin.data.jwtToken).toBe('plugin-jwt-token');
+    });
+
+    test('should keep the stored snapshot when the manifest cannot be fetched', async () => {
+      await installSnapshot({});
+      axios.get.mockRejectedValue(new Error('manifest unavailable'));
+
+      const [plugin] = await pluginHandler.getPluginsFromRcAccountId({ rcAccountId });
+
+      expect(plugin.data.version).toBe('1.0.0');
+      expect(plugin.data.endpointUrl).toBe('https://plugins.example.com/v1/plugin');
+    });
+
+    test('should keep the stored snapshot when the registration host changed', async () => {
+      await installSnapshot({});
+      axios.get.mockResolvedValue(publishedManifest('2.0.0', {
+        userRegisterEndpointUrl: 'https://other-host.example.com/register',
+      }));
+      const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
+
+      const [plugin] = await pluginHandler.getPluginsFromRcAccountId({ rcAccountId });
+
+      expect(plugin.data.version).toBe('1.0.0');
+      expect((await storedSnapshot()).version).toBe('1.0.0');
+      expect(warnSpy).toHaveBeenCalledWith(
+        'Plugin registration host changed; reinstall required to upgrade',
+        expect.objectContaining({ pluginId, latestVersion: '2.0.0' }),
+      );
+    });
+
+    test('should fetch the manifest only once within the cache window', async () => {
+      await installSnapshot({});
+      axios.get.mockResolvedValue(publishedManifest('1.0.0'));
+
+      await pluginHandler.getPluginsFromRcAccountId({ rcAccountId });
+      await pluginHandler.getPluginsFromRcAccountId({ rcAccountId });
+
+      expect(axios.get).toHaveBeenCalledTimes(1);
+    });
+
+    test('should persist registration details when registering a plugin', async () => {
+      axios.get.mockResolvedValue(publishedManifest('3.0.0'));
+      axios.post.mockResolvedValue({ data: { jwtToken: 'new-jwt' } });
+
+      await pluginHandler.registerPluginAccount({
+        pluginId,
+        rcAccessToken: 'rc-access-token',
+        rcAccountId,
+        pluginAccess: 'shared',
+        ownerRcAccountId: '999',
+        pluginName: 'plugin.versioned',
+      });
+
+      const stored = await storedSnapshot();
+      expect(stored.version).toBe('3.0.0');
+      expect(stored.registration).toEqual({
+        pluginAccess: 'shared',
+        ownerRcAccountId: '999',
+        pluginName: 'plugin.versioned',
+      });
+    });
+  });
+
+  describe('resolvePluginManifest', () => {
+    test.each(pluginManifestAccessCases)('$label', async (...args: any[]) => {
+      const {
+        pluginId,
+        pluginAccess,
+        ownerRcAccountId,
+        fetchResults,
+        expectedUrls,
+      } = args[0];
+      fetchResults.forEach((fetchResult) => {
+        if (fetchResult.error) {
+          axios.get.mockRejectedValueOnce(new Error(fetchResult.error));
+        } else {
+          axios.get.mockResolvedValueOnce({ data: fetchResult.data });
         }
       });
 
       const result = await pluginHandler.resolvePluginManifest({
-        pluginId: 'private-plugin',
-        pluginAccess: 'private',
-        ownerRcAccountId: 'owner-account'
+        pluginId,
+        pluginAccess,
+        ownerRcAccountId,
       });
 
-      expect(axios.get).toHaveBeenCalledWith(
-        'https://appconnect.labs.ringcentral.com/public-api/connectors/private-plugin/manifest?access=internal&type=plugin&accountId=owner-account'
+      expect(axios.get.mock.calls.map(([url]) => url)).toEqual(expectedUrls);
+      expect(result.platformKey).toBe('plugin.service');
+      expect(result.pluginManifest.endpointUrl).toBe(
+        'https://plugins.example.com/service',
       );
-      expect(result.platformKey).toBe('plugin.private');
-      expect(result.pluginManifest.endpointUrl).toBe('https://plugins.example.com/private');
-    });
-
-    test('should fall back from public to internal manifest when access is unspecified', async () => {
-      axios.get
-        .mockRejectedValueOnce(new Error('public missing'))
-        .mockResolvedValueOnce({
-          data: {
-            platforms: {
-              'plugin.shared': {
-                endpointUrl: 'https://plugins.example.com/shared'
-              }
-            }
-          }
-        });
-
-      const result = await pluginHandler.resolvePluginManifest({
-        pluginId: 'shared-plugin',
-        ownerRcAccountId: 'owner-account'
-      });
-
-      expect(axios.get).toHaveBeenCalledTimes(2);
-      expect(axios.get.mock.calls[0][0]).toBe(
-        'https://appconnect.labs.ringcentral.com/public-api/connectors/shared-plugin/manifest?type=plugin'
-      );
-      expect(axios.get.mock.calls[1][0]).toBe(
-        'https://appconnect.labs.ringcentral.com/public-api/connectors/shared-plugin/manifest?access=internal&type=plugin&accountId=owner-account'
-      );
-      expect(result.platformKey).toBe('plugin.shared');
     });
 
     test('should throw the last manifest fetch error or platform resolution error', async () => {
@@ -311,74 +543,62 @@ describe('Plugin Handler', () => {
   });
 
   describe('getPluginLicenseStatus', () => {
-    test('should return null and skip provider call when plugin account data is missing', async () => {
-      const result = await pluginHandler.getPluginLicenseStatus({
-        rcAccountId: '12345',
-        pluginId: 'sync-all-caps'
+    test.each(['http://127.0.0.1/license', 'https://127.0.0.1/license', 'https://[::1]/license', 'https://localhost/license'])
+      ('rejects a stored non-public license URL %s without sending its token', async (licenseStatusUrl) => {
+        await AccountDataModel.create({ rcAccountId: 'account', platformName: 'blocked', dataKey: 'pluginData', data: { jwtToken: 'opaque-token', licenseStatusUrl } });
+        axios.get.mockResolvedValue({ data: { licenseStatus: true } });
+        await expect(pluginHandler.getPluginLicenseStatus({ rcAccountId: 'account', pluginId: 'blocked' })).rejects.toThrow(/public HTTPS/);
+        expect(axios.get).not.toHaveBeenCalled();
       });
 
-      expect(result).toBeNull();
-      expect(axios.get).not.toHaveBeenCalled();
-    });
+    test.each(pluginLicenseCases)('$label', async (...args: any[]) => {
+      const {
+        installed,
+        providerResponse,
+        providerError,
+        expectedResult,
+        expectedProviderCalls,
+      } = args[0];
+      const rcAccountId = 'license-account';
+      const pluginId = 'licensed-service';
+      const licenseStatusUrl = 'https://plugins.example.com/service/license';
 
-    test('should call plugin license status endpoint with stored plugin bearer token', async () => {
-      const rcAccountId = '12345';
-      const pluginId = 'sync-all-caps';
-      await AccountDataModel.create({
+      if (installed) {
+        await AccountDataModel.create({
+          rcAccountId,
+          platformName: pluginId,
+          dataKey: 'pluginData',
+          data: {
+            jwtToken: 'plugin-jwt-token',
+            licenseStatusUrl,
+          },
+        });
+        if (providerError) {
+          axios.get.mockRejectedValueOnce(new Error(providerError));
+        } else {
+          axios.get.mockResolvedValueOnce({ data: providerResponse });
+        }
+      }
+
+      const resultPromise = pluginHandler.getPluginLicenseStatus({
         rcAccountId,
-        platformName: pluginId,
-        dataKey: 'pluginData',
-        data: {
-          jwtToken: 'plugin-jwt-token',
-          licenseStatusUrl: `https://plugins.example.com/plugin/${pluginId}/license`
-        }
-      });
-      axios.get.mockResolvedValue({
-        data: {
-          licenseStatus: true,
-          licenseStatusDescription: 'Active'
-        }
+        pluginId,
       });
 
-      const result = await pluginHandler.getPluginLicenseStatus({ rcAccountId, pluginId });
-
-      expect(axios.get).toHaveBeenCalledWith(
-        `https://plugins.example.com/plugin/${pluginId}/license`,
-        {
+      if (providerError) {
+        await expect(resultPromise).rejects.toThrow(providerError);
+      } else {
+        await expect(resultPromise).resolves.toEqual(expectedResult);
+      }
+      expect(axios.get).toHaveBeenCalledTimes(expectedProviderCalls);
+      if (installed) {
+        expect(axios.get).toHaveBeenCalledWith(licenseStatusUrl, expect.objectContaining({
+          proxy: false,
           headers: {
-            Authorization: 'Bearer plugin-jwt-token'
-          }
-        }
-      );
-      expect(result).toEqual({
-        licenseStatus: true,
-        licenseStatusDescription: 'Active'
-      });
-    });
-    test('should normalize non-standard plugin license provider responses to invalid status', async () => {
-      const rcAccountId = '12345';
-      const pluginId = 'sync-all-caps';
-      await AccountDataModel.create({
-        rcAccountId,
-        platformName: pluginId,
-        dataKey: 'pluginData',
-        data: {
-          jwtToken: 'plugin-jwt-token',
-          licenseStatusUrl: `https://plugins.example.com/plugin/${pluginId}/license`
-        }
-      });
-      axios.get.mockResolvedValue({
-        data: {
-          message: 'temporary unavailable'
-        }
-      });
-
-      const result = await pluginHandler.getPluginLicenseStatus({ rcAccountId, pluginId });
-
-      expect(result).toEqual({
-        licenseStatus: false,
-        licenseStatusDescription: 'Plugin license status unavailable'
-      });
+            Authorization: 'Bearer plugin-jwt-token',
+          },
+        }));
+      }
     });
   });
   describe('unregisterPluginAccount', () => {

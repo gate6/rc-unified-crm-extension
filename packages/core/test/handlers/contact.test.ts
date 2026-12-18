@@ -25,6 +25,14 @@ const connectorRegistry = require('../../connector/registry');
 const oauth = require('../../lib/oauth');
 const { Connector } = require('../../models/dynamo/connectorSchema');
 const { sequelize } = require('../../models/sequelize');
+const {
+  phoneContactMatchCases,
+  nameContactMatchCases,
+} = require('../data/contactMatchCases');
+const {
+  createContactOAuthRefreshFailureCase,
+  createContactProxyForwardingCases,
+} = require('../data/contactCreationCases');
 
 describe('Contact Handler', () => {
   beforeAll(async () => {
@@ -63,6 +71,8 @@ describe('Contact Handler', () => {
       expect(result.successful).toBe(false);
       expect(result.returnMessage.message).toBe('Contact not found');
       expect(result.returnMessage.messageType).toBe('warning');
+      // No credential to call the CRM with, so a client must reconnect rather than retry.
+      expect(result.errorCode).toBe('CRM_SESSION_INVALID');
     });
 
     test('should return warning when user has no access token', async () => {
@@ -83,7 +93,66 @@ describe('Contact Handler', () => {
       // Assert
       expect(result.successful).toBe(false);
       expect(result.returnMessage.message).toBe('Contact not found');
+      expect(result.errorCode).toBe('CRM_SESSION_INVALID');
     });
+
+    test.each<[any]>(phoneContactMatchCases as [any][])(
+      'should handle $label by phone and apply the expected cache policy',
+      async ({
+        phoneNumber,
+        matchedContactInfo,
+        connectorSuccessful,
+        expectedRealContactCount,
+        shouldCache,
+      }) => {
+        await UserModel.create(mockUser);
+
+        const mockConnector = {
+          getAuthType: jest.fn().mockResolvedValue('apiKey'),
+          getBasicAuth: jest.fn().mockReturnValue('base64-encoded'),
+          findContact: jest.fn().mockResolvedValue({
+            successful: connectorSuccessful,
+            matchedContactInfo,
+          }),
+        };
+        connectorRegistry.getConnector.mockReturnValue(mockConnector);
+
+        const result = await contactHandler.findContact({
+          platform: 'testCRM',
+          userId: 'test-user-id',
+          phoneNumber,
+        });
+
+        expect(result.successful).toBe(connectorSuccessful);
+        expect(result.contact).toEqual(matchedContactInfo);
+        const realContacts = Array.isArray(result.contact)
+          ? result.contact.filter(contact => !contact.isNewContact)
+          : [];
+        expect(realContacts).toHaveLength(expectedRealContactCount);
+
+        if (expectedRealContactCount === 0) {
+          expect(result.returnMessage).toMatchObject({
+            message: 'Contact not found',
+            messageType: 'warning',
+          });
+        }
+
+        const cachedData = await AccountDataModel.findOne({
+          where: {
+            rcAccountId: mockUser.rcAccountId,
+            platformName: mockUser.platform,
+            dataKey: `contact-${phoneNumber}`,
+          },
+        });
+        if (shouldCache) {
+          expect(cachedData).not.toBeNull();
+          expect(cachedData.data).toEqual(matchedContactInfo);
+        }
+        else {
+          expect(cachedData).toBeNull();
+        }
+      },
+    );
 
     test('should return cached contact when available', async () => {
       // Arrange
@@ -154,6 +223,59 @@ describe('Contact Handler', () => {
       expect(result.successful).toBe(true);
       expect(result.contact).toEqual(freshContact);
       expect(mockConnector.findContact).toHaveBeenCalled();
+      const cachedData = await AccountDataModel.findOne({
+        where: {
+          rcAccountId: 'rc-account-123',
+          platformName: 'testCRM',
+          dataKey: 'contact-+1234567890'
+        }
+      });
+      expect(cachedData.data).toEqual(freshContact);
+    });
+
+    test('should still return matched contact when a concurrent lookup cached the same number first', async () => {
+      await UserModel.create(mockUser);
+
+      const concurrentContact = [
+        { id: 'contact-1', name: 'Concurrent Contact', type: 'Contact', phone: '+1234567890' }
+      ];
+      const matchedContact = [
+        { id: 'contact-1', name: 'Matched Contact', type: 'Contact', phone: '+1234567890' }
+      ];
+
+      const mockConnector = {
+        getAuthType: jest.fn().mockResolvedValue('apiKey'),
+        getBasicAuth: jest.fn().mockReturnValue('base64-encoded'),
+        findContact: jest.fn().mockImplementation(async () => {
+          // Another request writes the cache row after this one has already missed the cache.
+          await AccountDataModel.create({
+            rcAccountId: 'rc-account-123',
+            platformName: 'testCRM',
+            dataKey: 'contact-+1234567890',
+            data: concurrentContact
+          });
+          return { successful: true, matchedContactInfo: matchedContact };
+        })
+      };
+      connectorRegistry.getConnector.mockReturnValue(mockConnector);
+
+      const result = await contactHandler.findContact({
+        platform: 'testCRM',
+        userId: 'test-user-id',
+        phoneNumber: '+1234567890'
+      });
+
+      expect(result.successful).toBe(true);
+      expect(result.contact).toEqual(matchedContact);
+      const cachedRows = await AccountDataModel.findAll({
+        where: {
+          rcAccountId: 'rc-account-123',
+          platformName: 'testCRM',
+          dataKey: 'contact-+1234567890'
+        }
+      });
+      expect(cachedRows).toHaveLength(1);
+      expect(cachedRows[0].data).toEqual(matchedContact);
     });
 
     test('should find contact with apiKey auth and cache result', async () => {
@@ -767,6 +889,79 @@ describe('Contact Handler', () => {
       expect(oauth.checkAndRefreshAccessToken).toHaveBeenCalled();
     });
 
+    test('should revoke contact creation when OAuth refresh fails', async () => {
+      const testCase = createContactOAuthRefreshFailureCase;
+      await UserModel.create(testCase.user);
+
+      const mockConnector = {
+        getAuthType: jest.fn().mockResolvedValue('oauth'),
+        getOauthInfo: jest.fn().mockResolvedValue(testCase.oauthInfo),
+        createContact: jest.fn(),
+      };
+      connectorRegistry.getConnector.mockReturnValue(mockConnector);
+      const mockOAuthApp = { id: 'create-contact-oauth-app' };
+      oauth.getOAuthApp.mockReturnValue(mockOAuthApp);
+      oauth.checkAndRefreshAccessToken.mockResolvedValue(null);
+
+      const result = await contactHandler.createContact(testCase.input);
+
+      expect(result).toMatchObject({
+        successful: false,
+        returnMessage: testCase.expectedReturnMessage,
+        isRevokeUserSession: true,
+      });
+      expect(mockConnector.getOauthInfo).toHaveBeenCalledWith({
+        tokenUrl: testCase.user.platformAdditionalInfo.tokenUrl,
+        hostname: testCase.user.hostname,
+        proxyId: undefined,
+        proxyConfig: null,
+      });
+      expect(oauth.checkAndRefreshAccessToken).toHaveBeenCalledWith(mockOAuthApp, expect.objectContaining({
+        id: testCase.user.id,
+        accessToken: testCase.user.accessToken,
+      }));
+      expect(mockConnector.createContact).not.toHaveBeenCalled();
+    });
+
+    test.each<[any]>(createContactProxyForwardingCases as [any][])(
+      'should preserve proxy configuration and $label during contact creation',
+      async ({ user, input, proxyConfig, basicAuth, providerResult }) => {
+        await UserModel.create(user);
+        Connector.getProxyConfig.mockResolvedValue(proxyConfig);
+
+        const mockConnector = {
+          getAuthType: jest.fn().mockResolvedValue('apiKey'),
+          getBasicAuth: jest.fn().mockReturnValue(basicAuth),
+          createContact: jest.fn().mockResolvedValue(providerResult),
+        };
+        connectorRegistry.getConnector.mockReturnValue(mockConnector);
+
+        const result = await contactHandler.createContact(input);
+
+        expect(Connector.getProxyConfig).toHaveBeenCalledWith(user.platformAdditionalInfo.proxyId);
+        expect(mockConnector.getAuthType).toHaveBeenCalledWith({
+          proxyId: user.platformAdditionalInfo.proxyId,
+          proxyConfig,
+        });
+        expect(mockConnector.getBasicAuth).toHaveBeenCalledWith({ apiKey: user.accessToken });
+        expect(mockConnector.createContact).toHaveBeenCalledWith({
+          user: expect.objectContaining({ id: user.id }),
+          authHeader: `Basic ${basicAuth}`,
+          phoneNumber: input.phoneNumber,
+          newContactName: input.newContactName,
+          newContactType: input.newContactType,
+          additionalSubmission: input.additionalSubmission,
+          proxyConfig,
+        });
+        expect(result).toEqual({
+          successful: true,
+          returnMessage: providerResult.returnMessage,
+          contact: providerResult.contactInfo,
+          extraDataTracking: providerResult.extraDataTracking,
+        });
+      },
+    );
+
     test('should return unsuccessful when platform returns null contactInfo', async () => {
       // Arrange
       await UserModel.create(mockUser);
@@ -874,6 +1069,72 @@ describe('Contact Handler', () => {
     });
   });
 
+  describe('getContactWidget', () => {
+    const mockUser = {
+      id: 'test-user-id',
+      platform: 'testCRM',
+      accessToken: 'test-access-token',
+      platformAdditionalInfo: {}
+    };
+    const contacts = [{ id: 'contact-1', name: 'Jane' }, { id: 'createNewContact', isNewContact: true }];
+    const widget = () => ({
+      schema: { type: 'object', properties: { title: { type: 'string' }, query: { type: 'string' } } },
+      uiSchema: { title: { 'ui:field': 'typography' }, query: { 'ui:field': 'search' } },
+    });
+
+    test('should ask the user to connect when the user is not found', async () => {
+      const result = await contactHandler.getContactWidget({ platform: 'testCRM', userId: 'missing', phoneNumber: '+1650', contacts });
+
+      expect(result.successful).toBe(false);
+      expect(result.returnMessage.messageType).toBe('warning');
+    });
+
+    test('should return no widgets when the connector does not implement getContactWidget', async () => {
+      await UserModel.create(mockUser);
+      connectorRegistry.getConnector.mockReturnValue({ getAuthType: jest.fn().mockResolvedValue('apiKey') });
+
+      const result = await contactHandler.getContactWidget({ platform: 'testCRM', userId: 'test-user-id', phoneNumber: '+1650', contacts });
+
+      expect(result).toEqual({ successful: true, widgets: [] });
+    });
+
+    test('should pass the cached contacts to the connector and sanitize the widgets', async () => {
+      await UserModel.create(mockUser);
+      const getContactWidget = jest.fn().mockResolvedValue({
+        successful: true,
+        widgets: [{ contactId: 'contact-1', widget: widget() }, { contactId: 'contact-2', widget: { schema: 'nope' } }],
+      });
+      connectorRegistry.getConnector.mockReturnValue({
+        getAuthType: jest.fn().mockResolvedValue('apiKey'),
+        getBasicAuth: jest.fn().mockReturnValue('base64-encoded'),
+        getContactWidget,
+      });
+
+      const result = await contactHandler.getContactWidget({ platform: 'testCRM', userId: 'test-user-id', phoneNumber: '+1650', contacts });
+
+      expect(getContactWidget).toHaveBeenCalledWith(expect.objectContaining({ authHeader: 'Basic base64-encoded', phoneNumber: '+1650', contacts }));
+      expect(result.successful).toBe(true);
+      expect(result.widgets.map(w => w.contactId)).toEqual(['contact-1']);
+      expect(Object.keys(result.widgets[0].widget.schema.properties)).toEqual(['title']);
+    });
+
+    test('should ask to reconnect when the OAuth session cannot be refreshed', async () => {
+      await UserModel.create(mockUser);
+      connectorRegistry.getConnector.mockReturnValue({
+        getAuthType: jest.fn().mockResolvedValue('oauth'),
+        getOauthInfo: jest.fn().mockResolvedValue({}),
+        getContactWidget: jest.fn(),
+      });
+      oauth.getOAuthApp.mockReturnValue({});
+      oauth.checkAndRefreshAccessToken.mockResolvedValue(null);
+
+      const result = await contactHandler.getContactWidget({ platform: 'testCRM', userId: 'test-user-id', phoneNumber: '+1650', contacts });
+
+      expect(result.successful).toBe(false);
+      expect(result.isRevokeUserSession).toBe(true);
+    });
+  });
+
   describe('findContactWithName', () => {
     const mockUser = {
       id: 'test-user-id',
@@ -894,6 +1155,42 @@ describe('Contact Handler', () => {
       expect(result.successful).toBe(false);
       expect(result.returnMessage.message).toContain('No contact found with name');
     });
+
+    test.each<[any]>(nameContactMatchCases as [any][])(
+      'should handle $label by name',
+      async ({ name, matchedContactInfo, connectorSuccessful, expectedRealContactCount }) => {
+        await UserModel.create(mockUser);
+
+        const mockConnector = {
+          getAuthType: jest.fn().mockResolvedValue('apiKey'),
+          getBasicAuth: jest.fn().mockReturnValue('base64-encoded'),
+          findContactWithName: jest.fn().mockResolvedValue({
+            successful: connectorSuccessful,
+            matchedContactInfo,
+          }),
+        };
+        connectorRegistry.getConnector.mockReturnValue(mockConnector);
+
+        const result = await contactHandler.findContactWithName({
+          platform: 'testCRM',
+          userId: 'test-user-id',
+          name,
+        });
+
+        expect(result.successful).toBe(connectorSuccessful);
+        expect(result.contact).toEqual(matchedContactInfo);
+        const realContacts = Array.isArray(result.contact)
+          ? result.contact.filter(contact => !contact.isNewContact)
+          : [];
+        expect(realContacts).toHaveLength(expectedRealContactCount);
+        if (expectedRealContactCount === 0) {
+          expect(result.returnMessage).toMatchObject({
+            messageType: 'warning',
+          });
+          expect(result.returnMessage.message).toContain('No contact found with name');
+        }
+      },
+    );
 
     test('should find contact by name with apiKey auth', async () => {
       // Arrange
