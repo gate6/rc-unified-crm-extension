@@ -4,17 +4,24 @@ const { Logger, LOG_LEVELS } = jsLoggerModule;
 
 describe('Logger', () => {
   let originalEnv;
+  let originalLogLevel;
   let consoleSpy;
   let consoleErrorSpy;
 
   beforeEach(() => {
     originalEnv = process.env.NODE_ENV;
+    originalLogLevel = process.env.LOG_LEVEL;
     consoleSpy = jest.spyOn(console, 'log').mockImplementation();
     consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation();
   });
 
   afterEach(() => {
     process.env.NODE_ENV = originalEnv;
+    if (originalLogLevel === undefined) {
+      delete process.env.LOG_LEVEL;
+    } else {
+      process.env.LOG_LEVEL = originalLogLevel;
+    }
     consoleSpy.mockRestore();
     consoleErrorSpy.mockRestore();
   });
@@ -38,6 +45,14 @@ describe('Logger', () => {
   });
 
   describe('Log Levels', () => {
+    test('should use LOG_LEVEL env and fall back to INFO for unknown levels', () => {
+      process.env.LOG_LEVEL = 'DEBUG';
+      expect(new Logger().level).toBe(LOG_LEVELS.DEBUG);
+
+      process.env.LOG_LEVEL = 'TRACE';
+      expect(new Logger().level).toBe(LOG_LEVELS.INFO);
+    });
+
     test('should only log messages at or above the configured level', () => {
       const logger = new Logger({ level: 'WARN' });
 
@@ -46,9 +61,9 @@ describe('Logger', () => {
       logger.warn('warn message');
       logger.error('error message');
 
-      // Only warn and error should be logged
-      expect(consoleSpy).not.toHaveBeenCalled();
-      expect(consoleErrorSpy).toHaveBeenCalledTimes(2);
+      expect(consoleSpy).toHaveBeenCalledTimes(1);
+      expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+      expect(consoleSpy.mock.calls[0][0]).toContain('[WARN]');
     });
 
     test('should log all messages when level is DEBUG', () => {
@@ -59,8 +74,8 @@ describe('Logger', () => {
       logger.warn('warn message');
       logger.error('error message');
 
-      expect(consoleSpy).toHaveBeenCalledTimes(2); // debug and info
-      expect(consoleErrorSpy).toHaveBeenCalledTimes(2); // warn and error
+      expect(consoleSpy).toHaveBeenCalledTimes(3); // debug, info, and warn
+      expect(consoleErrorSpy).toHaveBeenCalledTimes(1); // error
     });
   });
 
@@ -90,6 +105,30 @@ describe('Logger', () => {
       expect(logOutput).toContain('[INFO]');
       expect(logOutput).toContain('test message');
     });
+
+    test('should include colors when stdout is a TTY and omit context block when empty', () => {
+      process.env.NODE_ENV = 'development';
+      const originalDescriptor = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+      Object.defineProperty(process.stdout, 'isTTY', {
+        value: true,
+        configurable: true
+      });
+
+      try {
+        const logger = new Logger({ level: 'INFO' });
+        const formatted = logger._formatMessage('INFO', 'test message');
+
+        expect(formatted).toContain('\x1b[36m');
+        expect(formatted).toContain('\x1b[0m');
+        expect(formatted).not.toContain('\n');
+      } finally {
+        if (originalDescriptor) {
+          Object.defineProperty(process.stdout, 'isTTY', originalDescriptor);
+        } else {
+          delete process.stdout.isTTY;
+        }
+      }
+    });
   });
 
   describe('Error Handling', () => {
@@ -112,6 +151,33 @@ describe('Logger', () => {
       expect(parsed).toHaveProperty('errorStatus', 500);
       expect(parsed).toHaveProperty('errorResponse');
       expect(parsed).not.toHaveProperty('error'); // Should be removed
+    });
+
+    test('should keep non-Error error fields unchanged', () => {
+      process.env.NODE_ENV = 'production';
+      const logger = new Logger({ level: 'ERROR' });
+
+      logger.error('Operation failed', { error: 'plain error' });
+
+      const logOutput = consoleErrorSpy.mock.calls[0][0];
+      const parsed = JSON.parse(logOutput);
+
+      expect(parsed).toHaveProperty('error', 'plain error');
+      expect(parsed).not.toHaveProperty('errorMessage');
+    });
+
+    test('TypeScript implementation should enrich Error context without response data', () => {
+      process.env.NODE_ENV = 'production';
+      const logger = new tsLoggerModule.Logger({ level: 'ERROR' });
+
+      logger.error('Operation failed', { error: new Error('TS error') });
+
+      const logOutput = consoleErrorSpy.mock.calls[0][0];
+      const parsed = JSON.parse(logOutput);
+
+      expect(parsed).toHaveProperty('errorMessage', 'TS error');
+      expect(parsed).toHaveProperty('errorStack');
+      expect(parsed).not.toHaveProperty('error');
     });
   });
 
@@ -144,6 +210,20 @@ describe('Logger', () => {
 
       expect(parsed).toHaveProperty('platform', 'clio');
       expect(parsed).toHaveProperty('userId', '123');
+    });
+
+    test('should merge context for child error logs', () => {
+      process.env.NODE_ENV = 'production';
+      const logger = new Logger({ level: 'ERROR' });
+      const childLogger = logger.child({ platform: 'clio' });
+
+      childLogger.error('child failed', { operation: 'sync' });
+
+      const logOutput = consoleErrorSpy.mock.calls[0][0];
+      const parsed = JSON.parse(logOutput);
+
+      expect(parsed).toHaveProperty('platform', 'clio');
+      expect(parsed).toHaveProperty('operation', 'sync');
     });
   });
 
@@ -191,7 +271,8 @@ describe('Logger', () => {
         platform: 'clio',
       });
 
-      expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+      expect(consoleSpy).toHaveBeenCalledTimes(1);
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
     });
   });
 
@@ -220,6 +301,59 @@ describe('Logger', () => {
       });
 
       expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('Message normalization', () => {
+    test('should not print [object Object] when a plain object is passed as the message', () => {
+      process.env.NODE_ENV = 'production';
+      const logger = new Logger({ level: 'INFO' });
+
+      logger.info({ message: 'Report generated', count: 3 });
+
+      const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+      expect(output.message).toBe('Report generated');
+      expect(output.count).toBe(3);
+      expect(consoleSpy.mock.calls[0][0]).not.toContain('[object Object]');
+    });
+
+    test('should not serialize an object message that has no message property', () => {
+      process.env.NODE_ENV = 'production';
+      const logger = new Logger({ level: 'ERROR' });
+
+      // Simulates a caller passing a record by mistake; the values must never reach the log.
+      logger.error({ accessToken: 'secret-token', phoneNumber: '+15551234567' } as any);
+
+      const raw = consoleErrorSpy.mock.calls[0][0];
+      const output = JSON.parse(raw);
+      expect(output.message).toBe('Logger called with a non-message object');
+      expect(output.objectKeys).toEqual(['accessToken', 'phoneNumber']);
+      expect(raw).not.toContain('secret-token');
+      expect(raw).not.toContain('+15551234567');
+      expect(raw).not.toContain('[object Object]');
+    });
+
+    test('should accept an Error as the message and keep its stack', () => {
+      process.env.NODE_ENV = 'production';
+      const logger = new Logger({ level: 'ERROR' });
+      const error = new Error('Something exploded');
+
+      logger.error(error, { userId: 'u1' });
+
+      const output = JSON.parse(consoleErrorSpy.mock.calls[0][0]);
+      expect(output.message).toBe('Something exploded');
+      expect(output.stack).toContain('Something exploded');
+      expect(output.userId).toBe('u1');
+    });
+
+    test('should let explicit context override keys carried on an object message', () => {
+      process.env.NODE_ENV = 'production';
+      const logger = new Logger({ level: 'WARN' });
+
+      logger.warn({ message: 'dup', source: 'object' }, { source: 'context' });
+
+      const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+      expect(output.source).toBe('context');
     });
   });
 });

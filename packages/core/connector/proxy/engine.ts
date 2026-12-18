@@ -7,9 +7,51 @@
 /** @typedef {import('../../types').ProxyContactInfo} ProxyContactInfo */
 /** @typedef {import('../../types').ProxyOperationConfig} ProxyOperationConfig */
 /** @typedef {import('../../types').ProxyResponse} ProxyResponse */
+/** @typedef {import('../../types').ProviderError} ProviderError */
 /** @typedef {Record<string, any>} TemplateContext */
 
 const axios = /** @type {any} */ (require('axios'));
+const crypto = require('crypto');
+const logger = require('../../lib/logger');
+
+const AUTH_FAILURE_STATUSES = [401, 403];
+const DIAGNOSTIC_RESPONSE_HEADERS = ['server', 'via', 'www-authenticate', 'content-type', 'x-amzn-requestid', 'x-amz-cf-id', 'x-amzn-errortype', 'cf-ray', 'x-cache'];
+const MAX_DIAGNOSTIC_BODY_LENGTH = 300;
+
+/**
+ * Non-secret description of the credential that was sent, to compare with the upstream's copy.
+ * @param {Record<string, any>} headers
+ * @param {string | undefined} headerName
+ */
+function describeCredential(headers, headerName) {
+  const raw = headers?.[headerName || 'Authorization'];
+  if (typeof raw !== 'string') return undefined;
+  const credential = raw.replace(/^\S+\s+/, '');
+  return {
+    headerLength: raw.length,
+    credentialLength: credential.length,
+    credentialSha256Prefix: crypto.createHash('sha256').update(credential).digest('hex').slice(0, 8),
+    hasOuterWhitespace: credential !== credential.trim(),
+    hasNonPrintableAscii: /[^!-~]/.test(credential.trim()),
+  };
+}
+
+/**
+ * Response details that help locate which layer rejected an auth failure. Only used for 401/403.
+ * @param {any} response
+ */
+function describeAuthFailureResponse(response) {
+  const headers = response?.headers || {};
+  const responseHeaders = {};
+  for (const name of DIAGNOSTIC_RESPONSE_HEADERS) {
+    if (headers[name] !== undefined) responseHeaders[name] = String(headers[name]).slice(0, 200);
+  }
+  const body = response?.data;
+  const bodySnippet = typeof body === 'string'
+    ? body.slice(0, MAX_DIAGNOSTIC_BODY_LENGTH)
+    : (body && typeof body === 'object' ? JSON.stringify(body).slice(0, MAX_DIAGNOSTIC_BODY_LENGTH) : undefined);
+  return { responseHeaders, responseBodySnippet: bodySnippet };
+}
 
 /**
  * @param {any} obj
@@ -77,6 +119,21 @@ function joinUrl(baseUrl, path) {
 }
 
 /**
+ * Return only the destination host so rendered URL paths and query strings are
+ * never included in proxy failure logs.
+ * @param {string | undefined} url
+ * @returns {string | undefined}
+ */
+function getUrlHost(url) {
+  if (!url) return undefined;
+  try {
+    return new URL(url).host;
+  } catch (error) {
+    return undefined;
+  }
+}
+
+/**
  * @param {{ auth?: ProxyAuthConfig, context: TemplateContext, authHeader?: string }} params
  * @returns {Record<string, any>}
  */
@@ -119,7 +176,7 @@ function buildHeaders({ config, operation, authHeader, context }) {
  * @param {PerformProxyRequestParams} params
  * @returns {Promise<ProxyResponse | null>}
  */
-async function performRequest({ config, opName, inputs, user, authHeader }) {
+async function performRequest({ config, opName, inputs, user, authHeader, proxyId }) {
   const op = config.operations?.[opName];
   if (!op) return null;
   const accessToken = user?.accessToken ?? inputs?.apiKey ?? '';
@@ -145,11 +202,42 @@ async function performRequest({ config, opName, inputs, user, authHeader }) {
   const method = (op.method || 'GET').toUpperCase();
   const headers = buildHeaders({ config, operation: op, authHeader, context });
   const params = renderDeep(op.query || {}, context);
-  const data = renderDeep(op.body || {}, context);
+  // GET/HEAD without a configured body must not carry one: axios would otherwise serialize the
+  // default `{}` and send a JSON body plus a Content-Type header, which some gateways/WAFs reject.
+  const omitBody = (method === 'GET' || method === 'HEAD') && op.body === undefined;
+  const data = omitBody ? undefined : renderDeep(op.body || {}, context);
   const timeout = (config.requestDefaults?.timeoutSeconds || 30) * 1000;
   const axiosParams = { url, method, headers, params, data, timeout };
-  const response = await axios(axiosParams);
-  return response;
+  const requestStartTime = Date.now();
+  try {
+    const response = await axios(axiosParams);
+    return response;
+  } catch (e) {
+    const error = /** @type {ProviderError} */ (e);
+    const responseHeaders = /** @type {Record<string, any> | undefined} */ (error.response?.headers);
+    const statusCode = error.response?.status;
+    const authFailureDetails = AUTH_FAILURE_STATUSES.includes(/** @type {number} */ (statusCode))
+      ? {
+        sentCredential: describeCredential(headers, config.auth?.headerName),
+        ...describeAuthFailureResponse(error.response),
+      }
+      : {};
+    logger.error('PROXY_CONNECTOR_REQUEST_FAILED', {
+      proxyOperation: opName,
+      proxyId: user?.platformAdditionalInfo?.proxyId ?? proxyId,
+      connectorName: config.meta?.name,
+      method,
+      targetHost: getUrlHost(url),
+      statusCode: error.response?.status ?? 'unknown',
+      errorCode: error.code,
+      errorMessage: error.message,
+      durationMs: Date.now() - requestStartTime,
+      timeoutMs: timeout,
+      upstreamRequestId: responseHeaders?.['x-request-id'] ?? responseHeaders?.['X-Request-Id'],
+      ...authFailureDetails,
+    });
+    throw error;
+  }
 }
 
 /**

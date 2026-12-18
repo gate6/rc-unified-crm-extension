@@ -7,6 +7,7 @@
 /** @typedef {import('../types').CreateContactParams} CreateContactParams */
 /** @typedef {import('../types').FindContactParams} FindContactParams */
 /** @typedef {import('../types').FindContactWithNameParams} FindContactWithNameParams */
+/** @typedef {import('../types').GetContactWidgetParams} GetContactWidgetParams */
 /** @typedef {import('../types').OAuthInfo} OAuthInfo */
 /** @typedef {import('../types').ProviderError} ProviderError */
 /** @typedef {import('../types').ProxyConfig} ProxyConfig */
@@ -18,9 +19,11 @@ const connectorRegistry = /** @type {{ getConnector(platform: string): ContactCo
 const { Connector: RawConnector } = require('../models/dynamo/connectorSchema');
 const Connector = /** @type {{ getProxyConfig(proxyId: string): Promise<ProxyConfig | null> }} */ (/** @type {unknown} */ (RawConnector));
 const { handleApiError: rawHandleApiError } = require('../lib/errorHandler');
+const { sanitizeContactWidgets } = require('../lib/contactWidget');
 const handleApiError = /** @type {(error: unknown, platform: string, operation: string, context?: Record<string, unknown>) => ContactHandlerResult} */ (rawHandleApiError);
+const { CRM_ERROR_CODE } = require('../lib/constants');
 const { AccountDataModel: RawAccountDataModel } = require('../models/accountDataModel');
-const AccountDataModel = /** @type {{ findOne(options: Record<string, unknown>): Promise<AccountContactDataRecord | null>, create(values: Record<string, unknown>): Promise<AccountContactDataRecord> }} */ (RawAccountDataModel);
+const AccountDataModel = /** @type {{ findOne(options: Record<string, unknown>): Promise<AccountContactDataRecord | null>, create(values: Record<string, unknown>): Promise<AccountContactDataRecord>, upsert(values: Record<string, unknown>): Promise<unknown> }} */ (RawAccountDataModel);
 
 /**
  * @param {FindContactParams} params
@@ -39,13 +42,16 @@ async function findContact({ platform, userId, phoneNumber, overridingFormat, is
 
         if (!user || !user.accessToken) {
             tracer?.trace('handler.findContact:noUser', { userId });
+            // No stored credential to call the CRM with, so this is a dead session rather than a
+            // retryable failure. The status code stays 200 for compatibility; the code says why.
             return {
                 successful: false,
                 returnMessage: {
                     message: `Contact not found`,
                     messageType: 'warning',
                     ttl: 5000
-                }
+                },
+                errorCode: CRM_ERROR_CODE.SESSION_INVALID
             };
         }
         // find cached contact by composite key; findByPk expects raw PK values, so use where clause
@@ -107,19 +113,14 @@ async function findContact({ platform, userId, phoneNumber, overridingFormat, is
             // save in org data
             // Danger: it does NOT support one RC account mapping to multiple CRM platforms, because contacts will be shared
             if (user.rcAccountId) {
-                if (existingMatchedContactInfo) {
-                    await existingMatchedContactInfo.update({
-                        data: matchedContactInfo
-                    });
-                }
-                else {
-                    await AccountDataModel.create({
-                        rcAccountId: user.rcAccountId,
-                        platformName: platform,
-                        dataKey: `contact-${phoneNumber}`,
-                        data: matchedContactInfo
-                    });
-                }
+                // Concurrent lookups for the same number can both miss the cache; a plain insert
+                // would then hit the composite primary key and fail an otherwise successful match.
+                await AccountDataModel.upsert({
+                    rcAccountId: user.rcAccountId,
+                    platformName: platform,
+                    dataKey: `contact-${phoneNumber}`,
+                    data: matchedContactInfo
+                });
                 console.log('store new matched contact info in account data');
             }
             return { successful, returnMessage, contact: matchedContactInfo, extraDataTracking };
@@ -305,8 +306,77 @@ async function findContactWithName({ platform, userId, name }) {
     }
 }
 
+/**
+ * Asks the connector for the widget of each matched contact. The widgets are sanitized so they stay read-only.
+ * @param {GetContactWidgetParams} params
+ * @returns {Promise<ContactHandlerResult>}
+ */
+async function getContactWidget({ platform, userId, phoneNumber, contacts }) {
+    try {
+        let user = await UserModel.findOne({
+            where: {
+                id: userId,
+                platform
+            }
+        });
+        if (!user || !user.accessToken) {
+            return {
+                successful: false,
+                returnMessage: {
+                    message: 'Please connect your CRM account to see the contact widget.',
+                    messageType: 'warning',
+                    ttl: 5000
+                }
+            };
+        }
+        const platformModule = connectorRegistry.getConnector(platform);
+        if (!platformModule.getContactWidget) {
+            return { successful: true, widgets: [] };
+        }
+        const proxyId = user.platformAdditionalInfo?.proxyId;
+        let proxyConfig = null;
+        if (proxyId) {
+            proxyConfig = await Connector.getProxyConfig(proxyId);
+        }
+        const authType = await platformModule.getAuthType({ proxyId, proxyConfig });
+        let authHeader = '';
+        switch (authType) {
+            case 'oauth':
+                const oauthApp = oauth.getOAuthApp((await platformModule.getOauthInfo({ tokenUrl: user?.platformAdditionalInfo?.tokenUrl, hostname: user?.hostname, proxyId, proxyConfig })));
+                user = await oauth.checkAndRefreshAccessToken(oauthApp, user);
+                if (!user) {
+                    return {
+                        successful: false,
+                        returnMessage: {
+                            message: 'User session expired. Please connect again.',
+                            messageType: 'warning',
+                            ttl: 5000
+                        },
+                        isRevokeUserSession: true
+                    }
+                }
+                authHeader = `Bearer ${user.accessToken}`;
+                break;
+            case 'apiKey':
+                const basicAuth = platformModule.getBasicAuth({ apiKey: user.accessToken });
+                authHeader = `Basic ${basicAuth}`;
+                break;
+        }
+        const { successful, widgets, returnMessage, extraDataTracking } = await platformModule.getContactWidget({ user, authHeader, phoneNumber, contacts, proxyConfig });
+        return {
+            successful,
+            returnMessage,
+            widgets: sanitizeContactWidgets(widgets),
+            extraDataTracking
+        };
+    } catch (e) {
+        return handleApiError(e, platform, 'getContactWidget', { userId, phoneNumber });
+    }
+}
+
 exports.findContact = findContact;
 exports.createContact = createContact;
 exports.findContactWithName = findContactWithName;
+exports.getContactWidget = getContactWidget;
 
 export {};

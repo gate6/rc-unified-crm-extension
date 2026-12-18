@@ -23,6 +23,14 @@ const crypto = require('crypto');
 const apiLog = require('../shared/apiLogger');
 const { trackAnalytics } = require('../shared/analytics');
 const phoneWriteback = require('../shared/phoneWriteback');
+const userMapping = require('../shared/userMapping');
+const caseLink = require('../servicenow-core/caseLink');
+const { isCaseLinkingEnabledForCompany } = require('../servicenow-core/companySettings');
+const { runMigrations } = require('../servicenow-models/migrations');
+
+// Bring the ServiceNow database schema up to date on every start (adds missing columns only;
+// never throws, and is retried on first use if the database isn't reachable yet).
+runMigrations(sequelize);
 const serviceNowApiClient = axios.create();
 
 function stringifyForLog(value, maxLength = 1200) {
@@ -201,6 +209,106 @@ async function getOauthInfo({ hostname, rcAccountId, platform } = {}) {
     };
 }
 
+// Token refresh override (core calls this instead of its generic refresh when present).
+// Why: a failed refresh makes core return isRevokeUserSession, which the RC extension shows
+// as "User session expired. Please connect again." and kicks the agent to the Connect page.
+// Two things made the generic path fail for ServiceNow after every call:
+//   1. Core builds the OAuth app from getOauthInfo({ hostname }) only. With several platform
+//      keys (servicenow, gate6.servicenow, gate6.servicenowtest) sharing a hostname, the
+//      hostname lookup can resolve ANOTHER key's clientId/secret, which the token endpoint
+//      rejects. The user row's own rcAccountId + platform is authoritative, so use that.
+//   2. The access token expires between calls, and the end of a call fires several requests
+//      at once (call log, disposition, contact lookup). Each one refreshed in parallel with
+//      the same refresh token; the losers failed and revoked the session even though the
+//      winner had already stored a valid token.
+const refreshesInFlight = new Map();
+const TOKEN_EXPIRY_BUFFER_MINUTES = 2;
+const REFRESH_RELOAD_ATTEMPTS = 3;
+const REFRESH_RELOAD_DELAY_MS = 1000;
+
+function isTokenExpiring(tokenExpiry) {
+    return !tokenExpiry || moment(tokenExpiry).isBefore(moment().add(TOKEN_EXPIRY_BUFFER_MINUTES, 'minutes'));
+}
+
+async function resolveRefreshOAuthApp(oauthApp, user) {
+    if (!user?.rcAccountId || !user?.platform) return oauthApp;
+    try {
+        const managed = await managedOAuthCore.resolveManagedOAuthInfo({ rcAccountId: user.rcAccountId, platform: user.platform });
+        const info = managed?.oauthInfo;
+        if (info?.clientId && info?.accessTokenUri) {
+            const { getOAuthApp } = require('@app-connect/core/lib/oauth');
+            return getOAuthApp(info);
+        }
+    } catch (error) {
+        console.error('[ServiceNow][refreshToken] failed to resolve managed OAuth for user:', user.id, error.message);
+    }
+    return oauthApp;
+}
+
+async function refreshUserToken(oauthApp, user) {
+    const refreshApp = await resolveRefreshOAuthApp(oauthApp, user);
+    try {
+        const token = refreshApp.createToken(user.accessToken, user.refreshToken);
+        const { accessToken, refreshToken, expires } = await token.refresh();
+        user.accessToken = accessToken;
+        // ServiceNow may omit refresh_token on refresh; keep the existing one in that case.
+        user.refreshToken = refreshToken || user.refreshToken;
+        user.tokenExpiry = expires;
+        await user.save();
+        console.log('[ServiceNow][refreshToken] success', { userId: user.id, platform: user.platform, tokenExpiry: expires });
+        return user;
+    } catch (error) {
+        // client-oauth2 puts the token endpoint's answer on status/body — the only way to tell
+        // invalid_client (wrong credentials) from invalid_grant (refresh token revoked/expired).
+        console.error('[ServiceNow][refreshToken] failed', {
+            userId: user.id,
+            platform: user.platform,
+            hostname: user.hostname,
+            status: error?.status ?? error?.response?.status ?? null,
+            code: error?.code ?? null,
+            body: apiLog.truncate(error?.body ?? error?.response?.data),
+            message: error?.message || ''
+        });
+        // Another server instance (e.g. a parallel Lambda) may have refreshed with the same
+        // refresh token first and still be saving it. Give it a moment, and if the stored token
+        // is now fresh, use it instead of logging the agent out.
+        for (let attempt = 0; attempt < REFRESH_RELOAD_ATTEMPTS; attempt++) {
+            try {
+                const latest = await UserModel.findByPk(user.id);
+                if (latest?.accessToken && latest.accessToken !== user.accessToken && !isTokenExpiring(latest.tokenExpiry)) {
+                    console.log('[ServiceNow][refreshToken] using token refreshed by a concurrent request', { userId: user.id });
+                    return latest;
+                }
+            } catch (reloadError) {
+                console.error('[ServiceNow][refreshToken] failed to reload user:', reloadError.message);
+            }
+            if (attempt < REFRESH_RELOAD_ATTEMPTS - 1) {
+                await new Promise(resolve => setTimeout(resolve, REFRESH_RELOAD_DELAY_MS));
+            }
+        }
+        return null;
+    }
+}
+
+async function checkAndRefreshAccessToken(oauthApp, user) {
+    if (!user?.accessToken || !user?.refreshToken || !isTokenExpiring(user.tokenExpiry)) {
+        return user;
+    }
+    // Share one refresh between concurrent requests for the same user in this process.
+    const pending = refreshesInFlight.get(user.id);
+    if (pending) {
+        const refreshed = await pending;
+        return refreshed ? UserModel.findByPk(user.id) : null;
+    }
+    const refreshPromise = refreshUserToken(oauthApp, user);
+    refreshesInFlight.set(user.id, refreshPromise);
+    try {
+        return await refreshPromise;
+    } finally {
+        refreshesInFlight.delete(user.id);
+    }
+}
+
 async function getUserInfo({ authHeader, hostname, query, platform }) {
     // OAuth callback already provides `query` with rcAccountId — no framework change needed.
     const rcAccountId = query?.rcAccountId;
@@ -328,6 +436,52 @@ async function getUserInfo({ authHeader, hostname, query, platform }) {
     }
 }
 
+const USER_LIST_PAGE_SIZE = 1000;
+// Safety cap so a misbehaving instance can't loop forever (50 pages = 50,000 users).
+const USER_LIST_MAX_PAGES = 50;
+
+// Admin "User mapping": the active ServiceNow users (sys_user), matched by core to RingCentral
+// extensions by email or name. Core stores the result in adminConfigs.userMappings.
+// Pages through all users. When the company looks up callers in sys_user (contactTable = 'user'),
+// that table also holds every caller, so only agents (users with the itil role) are listed.
+async function getUserList({ user, authHeader }) {
+    apiLog.logStart('ServiceNow', 'getUserList', {});
+    let agentsOnly = false;
+    try {
+        const companyData = await findCompany({ rcAccountId: user.rcAccountId, hostname: user.hostname });
+        agentsOnly = companyData?.contactTable?.trim().toLowerCase() == 'user';
+    } catch (error) {
+        console.warn('[ServiceNow] getUserList could not read company settings:', error.message);
+    }
+    // Sorting by sys_id after name keeps paging stable when two users share a name.
+    const query = agentsOnly ? 'active=true^roles=itil^ORDERBYname^ORDERBYsys_id' : 'active=true^ORDERBYname^ORDERBYsys_id';
+    const baseUrl = `https://${user.hostname}/api/now/table/sys_user?sysparm_query=${query}&sysparm_fields=sys_id,name,first_name,last_name,user_name,email&sysparm_limit=${USER_LIST_PAGE_SIZE}`;
+    try {
+        const users = [];
+        for (let page = 0; page < USER_LIST_MAX_PAGES; page++) {
+            const response = await serviceNowApiClient.get(
+                `${baseUrl}&sysparm_offset=${page * USER_LIST_PAGE_SIZE}`,
+                { headers: { Authorization: authHeader }, _operation: 'getUserList' }
+            );
+            const pageUsers = response.data?.result || [];
+            users.push(...pageUsers);
+            if (pageUsers.length < USER_LIST_PAGE_SIZE) break;
+        }
+        const userList = users.map(u => ({
+            id: u.sys_id,
+            // Some accounts (integration/system users) have no display name; fall back to the
+            // login name or email so the mapping row is never blank.
+            name: u.name || [u.first_name, u.last_name].filter(Boolean).join(' ') || u.user_name || u.email || u.sys_id,
+            email: u.email || ''
+        }));
+        apiLog.logSuccess('ServiceNow', 'getUserList', { count: userList.length, agentsOnly, apiEndpoint: baseUrl });
+        return userList;
+    } catch (error) {
+        console.error('[ServiceNow] Failed to fetch user list:', error?.response?.data || error.message);
+        throw userMapping.userListError('ServiceNow', error);
+    }
+}
+
 async function unAuthorize({ user }) {
     // -----------------------------------------------------------------
     // ---TODO.2: Implement token revocation if CRM platform requires---
@@ -376,7 +530,57 @@ function generateFormatsFromE164(e164Number) {
             `(${d.slice(0, 3)})${d.slice(3, 6)}-${d.slice(6)}`,       // (800)353-4676
         ];
     }
-    return [e164Number, digits];
+    // Other countries: also try the number the way it is usually written, e.g. for a UK number
+    // "+44 1664 822797" (international) and "01664 822797" (national, with the trunk 0).
+    const variants = [e164Number, digits];
+    try {
+        const raw = String(e164Number || '').trim();
+        const parsed = parsePhoneNumber(raw.startsWith('+') ? raw : `+${digits}`);
+        if (parsed?.valid) {
+            for (const variant of [parsed.number?.international, parsed.number?.national]) {
+                if (variant && !variants.includes(variant)) {
+                    variants.push(variant);
+                }
+            }
+        }
+    } catch (err) {
+        // keep the basic variants
+    }
+    return variants;
+}
+
+// User-configured "Phone number format alternatives" comma-separated formats
+// where each `*` or `#` is replaced, in order, by a digit of the national number.
+// e.g. "(***) ***-****" + "+16232011860" -> "(623) 201-1860". Invalid input yields [].
+function buildOverridingFormatNumbers(phoneNumber, overridingFormat) {
+    if (!overridingFormat || typeof overridingFormat !== 'string') {
+        return [];
+    }
+    // RingCentral's "+" can arrive URL-decoded as a leading space.
+    const numberFromRc = String(phoneNumber || '').replace(/^\s/, '+');
+    let phoneNumberObj;
+    try {
+        phoneNumberObj = parsePhoneNumber(numberFromRc);
+    } catch (err) {
+        return [];
+    }
+    if (!phoneNumberObj?.valid) {
+        return [];
+    }
+    const significant = phoneNumberObj.number.significant;
+    const formattedNumbers = [];
+    for (const rawFormat of overridingFormat.split(',')) {
+        const format = rawFormat.trim();
+        if (!format) {
+            continue;
+        }
+        let formattedNumber = format;
+        for (const numberBit of significant) {
+            formattedNumber = formattedNumber.replace(/[*#]/, numberBit);
+        }
+        formattedNumbers.push(formattedNumber);
+    }
+    return formattedNumbers;
 }
 
 function toDigits(value = '') {
@@ -396,6 +600,28 @@ function isSamePhone(candidate, target) {
     const digitPattern = b.split('').join('\\D*');
     const flexibleRegex = new RegExp(digitPattern);
     return flexibleRegex.test(String(candidate || ''));
+}
+
+// The national part of the dialled number ("1664822797" for +441664822797), or '' when unknown.
+function nationalDigits(phoneNumber) {
+    try {
+        const raw = String(phoneNumber || '').replace(/^\s/, '+').trim();
+        const parsed = parsePhoneNumber(raw.startsWith('+') ? raw : `+${toDigits(raw)}`);
+        return parsed?.valid ? String(parsed.number?.significant || '') : '';
+    } catch (err) {
+        return '';
+    }
+}
+
+// Same number as the dialled one, whatever separators it was saved with. Besides the plain
+// digits comparison this accepts a number saved in national form ("01664 822 797") or with
+// "(0)" ("+44 (0)1664 822797"): its digits end with the national part of the dialled number.
+function isSameDialledNumber(candidate, rcDigits, rcNational) {
+    if (isSamePhone(candidate, rcDigits)) {
+        return true;
+    }
+    const candidateDigits = toDigits(candidate);
+    return !!rcNational && rcNational.length >= 7 && !!candidateDigits && candidateDigits.endsWith(rcNational);
 }
 
 function buildFallbackTokens(digits) {
@@ -428,7 +654,6 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
 
     apiLog.logStart('ServiceNow', 'findContact', { phoneNumber, isExtension });
 
-    console.log("authHeader", authHeader)
     let numberToQueryArray = [];
 
     const isRealExtension = isExtension === true || isExtension === 'true';
@@ -437,6 +662,18 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
         numberToQueryArray = [phoneNumber];
     } else {
         numberToQueryArray = generateFormatsFromE164(phoneNumber);
+        // Append the user's phone number format alternatives after the built-in variants: the
+        // extension's own setting (overridingFormat) plus the Format 1-3 fields in our manifest,
+        // since the extension doesn't show its format setting for ServiceNow.
+        const userFormats = ['serviceNowPhoneNumberFormat1', 'serviceNowPhoneNumberFormat2', 'serviceNowPhoneNumberFormat3']
+            .map(id => user?.userSettings?.[id]?.value)
+            .filter(value => typeof value === 'string' && value.trim());
+        const allFormats = [overridingFormat, ...userFormats].filter(Boolean).join(',');
+        for (const formattedNumber of buildOverridingFormatNumbers(phoneNumber, allFormats)) {
+            if (!numberToQueryArray.includes(formattedNumber)) {
+                numberToQueryArray.push(formattedNumber);
+            }
+        }
     }
 
     const userInfo = await getHostname(user.dataValues.hostname);
@@ -475,6 +712,7 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
     const contactTable = (companyData?.contactTable?.trim().toLowerCase() == 'user' || isExtensionBool) ? 'table/sys_user' : 'contact';
 
     const rcDigits = toDigits(phoneNumber);
+    const rcNational = nationalDigits(phoneNumber);
     const addMatchedContact = (result) => {
         const contactId = (result?.sys_id || '').toString().trim();
         if (!contactId || matchedContactIds.has(contactId)) {
@@ -498,7 +736,7 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
 
     for (var numberToQuery of numberToQueryArray) {
         const personInfo = await serviceNowApiClient.get(
-            `https://${hostname}/api/now/${contactTable}?sysparm_query=phoneLIKE${numberToQuery}^ORmobile_phoneLIKE${numberToQuery}`,
+            `https://${hostname}/api/now/${contactTable}?sysparm_query=phoneLIKE${encodeURIComponent(numberToQuery)}^ORmobile_phoneLIKE${encodeURIComponent(numberToQuery)}`,
             {
                 headers: { 'Authorization': authHeader }, _operation: 'findContact'
             });
@@ -523,8 +761,42 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
             );
 
             for (const result of (fallbackRes.data?.result || [])) {
-                if (isSamePhone(result?.phone, rcDigits) || isSamePhone(result?.mobile_phone, rcDigits)) {
+                if (isSameDialledNumber(result?.phone, rcDigits, rcNational) || isSameDialledNumber(result?.mobile_phone, rcDigits, rcNational)) {
                     addMatchedContact(result);
+                }
+            }
+        }
+
+        // Numbers saved with spaces or other separators ("+44 1664 822 797", "01664 822797") do
+        // not contain the dialled digits in one piece, so the searches above miss them. Search on
+        // the last few digits, which separators rarely split, and compare the digits of each hit.
+        // No 2-digit step: it matches about 1 contact in 100, so on a large instance it hits the
+        // 1000-record limit anyway and only adds a slow request for callers that match nothing.
+        // It runs even when the token search above found someone: another contact with the same
+        // number saved with spaces ("+44 1664 822 797") holds none of those tokens. It stops at
+        // the first step that finds a contact the earlier searches missed. If the token search
+        // already found someone, only the 3-digit step runs: the 4-digit step would find that same
+        // contact again, and everything ending in the last 4 digits also ends in the last 3.
+        let suffixFound = false;
+        const suffixSizes = matchedContactInfo.length > 0 ? [3] : [4, 3];
+        for (const size of suffixSizes) {
+            if (suffixFound || rcDigits.length < size + 4) {
+                break;
+            }
+            const tail = rcDigits.slice(-size);
+            const suffixRes = await serviceNowApiClient.get(
+                `https://${hostname}/api/now/${contactTable}?sysparm_query=${encodeURIComponent(`phoneENDSWITH${tail}^ORmobile_phoneENDSWITH${tail}`)}&sysparm_fields=sys_id,user_name,name,phone,mobile_phone&sysparm_limit=1000`,
+                { headers: { 'Authorization': authHeader }, _operation: 'findContact' }
+            );
+            // Only full numbers count here: a short value such as "60" or "1860" ends like the
+            // dialled number but is not the same number.
+            const isFullMatch = (candidate) => toDigits(candidate).length >= 7 && isSameDialledNumber(candidate, rcDigits, rcNational);
+            for (const result of (suffixRes.data?.result || [])) {
+                if (isFullMatch(result?.phone) || isFullMatch(result?.mobile_phone)) {
+                    const countBefore = matchedContactInfo.length;
+                    addMatchedContact(result);
+                    // Only a contact the earlier searches missed counts as found here.
+                    suffixFound = suffixFound || matchedContactInfo.length > countBefore;
                 }
             }
         }
@@ -538,7 +810,7 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
             );
 
             for (const result of (broadRes.data?.result || [])) {
-                if (isSamePhone(result?.phone, rcDigits) || isSamePhone(result?.mobile_phone, rcDigits)) {
+                if (isSameDialledNumber(result?.phone, rcDigits, rcNational) || isSameDialledNumber(result?.mobile_phone, rcDigits, rcNational)) {
                     addMatchedContact(result);
                 }
             }
@@ -565,7 +837,10 @@ async function findContact({ user, authHeader, phoneNumber, overridingFormat, is
     //-----------------------------------------------------
     //---CHECK.3: In console, if contact info is printed---
     //-----------------------------------------------------
-    apiLog.logSuccess('ServiceNow', 'findContact', { phoneNumber, matchedCount: matchedContactInfo.length, apiEndpoint: `https://${hostname}/api/now/${contactTable}` });
+    // Count only real contacts: the list always ends with the "Create new contact..." option, so
+    // counting the whole list logged matchedCount: 1 even when no contact was found.
+    const realMatchCount = matchedContactInfo.filter(contact => !contact.isNewContact).length;
+    apiLog.logSuccess('ServiceNow', 'findContact', { phoneNumber, matchedCount: realMatchCount, apiEndpoint: `https://${hostname}/api/now/${contactTable}` });
     return {
         successful: true,
         matchedContactInfo
@@ -670,6 +945,9 @@ async function findContactWithName({ user, authHeader, name }) {
 // phoneNumber set to the CALL's number, not the contact's — so we read it from the CRM by id.
 async function appendContactNumberIfNew({ hostname, authHeader, contactTable, contactInfo, receivedNumber, logPrefix }) {
     if (!contactInfo?.id || !receivedNumber) return;
+    // Only real ServiceNow records (32-hex sys_id). The extension can pass placeholder ids such
+    // as 'createNewContact', which would just GET a nonexistent sys_user URL.
+    if (!/^[0-9a-f]{32}$/i.test(String(contactInfo.id))) return;
 
     // Here `contact` is only a scripted REST endpoint (api/now/contact), NOT a real Table-API
     // table — GET/PATCH on api/now/table/contact returns "Invalid table contact". Contacts in CSM
@@ -700,7 +978,7 @@ async function appendContactNumberIfNew({ hostname, authHeader, contactTable, co
     }
 }
 
-async function createCallLog({ user, contactInfo, authHeader, callLog, note, additionalSubmission, aiNote, transcript }) {
+async function createCallLog({ user, contactInfo, authHeader, callLog, note, additionalSubmission, aiNote, transcript, hashedAccountId, ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink }) {
     // ------------------------------------
     // ---TODO.4: Implement call logging---
     // ------------------------------------
@@ -731,6 +1009,7 @@ async function createCallLog({ user, contactInfo, authHeader, callLog, note, add
     if (!!callLog.recording?.link && (user.userSettings?.addCallLogRecording?.value ?? true)) { body = upsertCallRecording({ body, recordingLink: callLog.recording.link }); }
     if (!!aiNote && (user.userSettings?.addCallLogAiNote?.value ?? true)) { body = upsertAiNote({ body, aiNote }); }
     if (!!transcript && (user.userSettings?.addCallLogTranscript?.value ?? true)) { body = upsertTranscript({ body, transcript }); }
+    body = applyAceInsights({ body, user, ringSenseSummary, ringSenseBulletedSummary, ringSenseAIScore, ringSenseTranscript, ringSenseLink });
 
     const userInfo = await getHostname(user.dataValues.hostname);
 
@@ -822,7 +1101,10 @@ async function createCallLog({ user, contactInfo, authHeader, callLog, note, add
     postBody.u_call_duration = formatDuration(callLog.duration);
     postBody.u_call_result = callLog.result;
 
-    postBody.assigned_to = caller_id.data.result.id;
+    // Logged on behalf of an agent (server-side logging / admin-assigned): use the CRM user the
+    // admin mapped to that agent. Otherwise the connected user owns the interaction.
+    const assignedCrmUserId = await userMapping.getAssignedCrmUserId({ additionalSubmission, hashedAccountId });
+    postBody.assigned_to = assignedCrmUserId || caller_id.data.result.id;
 
     console.log("additionalSubmission", additionalSubmission)
 
@@ -833,6 +1115,9 @@ async function createCallLog({ user, contactInfo, authHeader, callLog, note, add
     }
 
     postBody.opened_for = contactInfo.id;
+    // Without this ServiceNow defaults every interaction to Inbound, outbound calls included.
+    const callDirection = toInteractionDirection(callLog?.direction);
+    if (callDirection) postBody.direction = callDirection;
 
     if (additionalSubmission?.type) {
         const returnedType = await findTypeValueById(hostname, authHeader, additionalSubmission.type);
@@ -847,12 +1132,13 @@ async function createCallLog({ user, contactInfo, authHeader, callLog, note, add
         }
     );
 
+    let recordingAttached = false;
     if (callLog?.recording?.downloadUrl) {
         const timestamp = moment().format("DD-MM-YYYY_HH_MM_SS");
         const fileName = `downloaded_audio_${timestamp}`;
         const s3Key = `${fileName}.mp3`;
         const s3Url = await downloadAudioFile(callLog?.recording?.downloadUrl, process.env.S3_BUCKET, s3Key);
-        await uploadToServiceNow(s3Url, hostname, authHeader, addLogRes?.data?.result?.sys_id, fileName);
+        recordingAttached = (await uploadToServiceNow(s3Url, hostname, authHeader, addLogRes?.data?.result?.sys_id, fileName)) === true;
     }
 
     //----------------------------------------------------------------------------
@@ -864,12 +1150,33 @@ async function createCallLog({ user, contactInfo, authHeader, callLog, note, add
     const receivedNumber = phoneWriteback.resolveCounterpartyNumber({ callLog });
     await appendContactNumberIfNew({ hostname, authHeader, contactTable, contactInfo, receivedNumber, logPrefix: '[ServiceNow] createCallLog:' });
 
-    apiLog.logSuccess('ServiceNow', 'createCallLog', { logId: addLogRes.data.result.sys_id, contactId: contactInfo?.id, apiEndpoint: `https://${hostname}/api/now/table/interaction` });
+    // Link the call to the contact's Customer Service case (agreed rules in caseLink.ts), only for
+    // companies with caseLinking turned on. Never fails the log: without a matching case the call
+    // stays on the contact as before.
+    // When the call was logged on behalf of an agent who has no user mapping, the handling agent
+    // is unknown (assigned_to fell back to the connected admin), so skip the "assigned to agent" rule.
+    const handlingAgentKnown = !additionalSubmission?.isAssignedToUser || !!assignedCrmUserId;
+    const linkedCase = await caseLink.linkCallToCase({
+        enabled: await isCaseLinkingEnabledForCompany({ sequelize, companyId: companyData?.id }),
+        client: serviceNowApiClient,
+        hostname,
+        authHeader,
+        interactionSysId: addLogRes.data.result.sys_id,
+        interactionNumber: addLogRes.data.result.number,
+        contactId: contactInfo?.id,
+        agentId: handlingAgentKnown ? postBody.assigned_to : null,
+        agentName: effectiveRcUserName,
+        callLog,
+        includeRecording: user.userSettings?.addCallLogRecording?.value ?? true,
+        recordingAttached
+    });
+
+    apiLog.logSuccess('ServiceNow', 'createCallLog', { logId: addLogRes.data.result.sys_id, contactId: contactInfo?.id, caseNumber: linkedCase?.caseNumber, apiEndpoint: `https://${hostname}/api/now/table/interaction` });
     await trackAnalytics({ user, crm: 'ServiceNow', event: 'callLogCreated' });
     return {
         logId: addLogRes.data.result.sys_id,
         returnMessage: {
-            message: 'Call log added.',
+            message: linkedCase?.caseNumber ? `Call log added and linked to case ${linkedCase.caseNumber}.` : 'Call log added.',
             messageType: 'success',
             ttl: 3000
         }
@@ -907,6 +1214,12 @@ async function upsertCallDisposition({ user, existingCallLog, authHeader, dispos
         logId: existingLogId,
         returnMessage: { message: 'Disposition updated.', messageType: 'success', ttl: 2000 }
     };
+}
+
+// RingCentral sends 'Inbound' / 'Outbound'; the interaction's Direction choices are lowercase.
+function toInteractionDirection(direction) {
+    const value = String(direction || '').trim().toLowerCase();
+    return value === 'inbound' || value === 'outbound' ? value : null;
 }
 
 function upsertCallAgentNote({ body, note }) {
@@ -1061,6 +1374,56 @@ function upsertTranscript({ body, transcript }) {
     return body;
 }
 
+// ACE (AI Conversation Expert, formerly RingSense) insights. They only arrive through server-side
+// logging, as an update after RingCentral has processed the recording, so they are written into the
+// same work note as the rest of the log and must survive every later rebuild of that note.
+//
+// These are local rather than core's upsertRingSense* helpers: core's plain-text bulleted summary
+// matches only the first line after its label, so a second update leaves the old bullets behind.
+// The labels are chosen so none of them contains another section's label ("- ACE Transcript:" vs
+// "- Transcript:", "- ACE Summary:" vs "- ACE Bulleted Summary:").
+function upsertAceBlock({ body, label, value }) {
+    if (!value) {
+        return body;
+    }
+    // Same clean-up as the AI Note: drop markdown bold markers and trailing blank lines.
+    const cleared = String(value).replace(/\*+/g, '').replace(/\n+$/, '');
+    const blockRegex = RegExp(`- ${label}:([\\s\\S]*?)--- END`);
+    if (blockRegex.test(body)) {
+        // A function replacement, so `$` sequences in the ACE text are kept literally.
+        body = body.replace(blockRegex, () => `- ${label}:\n${cleared}\n\n--- END`);
+    } else {
+        body += `\n- ${label}:\n${cleared}\n\n--- END\n`;
+    }
+    return body;
+}
+
+function upsertAceLine({ body, label, value }) {
+    if (value == null || value === '') {
+        return body;
+    }
+    const line = `- ${label}: ${String(value).trim()}\n`;
+    const lineRegex = RegExp(`- ${label}: (.+?)\\n`);
+    if (lineRegex.test(body)) {
+        body = body.replace(lineRegex, () => line);
+    } else {
+        body += `\n${line}`;
+    }
+    return body;
+}
+
+// Applies every ACE field the user's settings allow. Each setting defaults to on, matching core's
+// call log composer.
+function applyAceInsights({ body, user, ringSenseSummary, ringSenseBulletedSummary, ringSenseAIScore, ringSenseTranscript, ringSenseLink }) {
+    const settings = user?.userSettings;
+    if (settings?.addCallLogRingSenseRecordingSummary?.value ?? true) { body = upsertAceBlock({ body, label: 'ACE Summary', value: ringSenseSummary }); }
+    if (settings?.addCallLogRingSenseRecordingBulletedSummary?.value ?? true) { body = upsertAceBlock({ body, label: 'ACE Bulleted Summary', value: ringSenseBulletedSummary }); }
+    if (settings?.addCallLogRingSenseRecordingAIScore?.value ?? true) { body = upsertAceLine({ body, label: 'ACE AI Score', value: ringSenseAIScore }); }
+    if (settings?.addCallLogRingSenseRecordingTranscript?.value ?? true) { body = upsertAceBlock({ body, label: 'ACE Transcript', value: ringSenseTranscript }); }
+    if (settings?.addCallLogRingSenseRecordingLink?.value ?? true) { body = upsertAceLine({ body, label: 'ACE Link', value: ringSenseLink }); }
+    return body;
+}
+
 async function getCallLog({ user, callLogId, authHeader }) {
     // -----------------------------------------
     // ---TODO.5: Implement call log fetching---
@@ -1086,8 +1449,7 @@ async function getCallLog({ user, callLogId, authHeader }) {
             headers: { Authorization: authHeader }, _operation: 'getCallLog'
         });
 
-    const latestNote = journalRes.data.result
-        .sort((a, b) => new Date(b.sys_created_on) - new Date(a.sys_created_on))[0]?.value || '';
+    const latestNote = latestCallLogNote(journalRes.data.result);
     const agentNoteMatch = latestNote.match(/- Agent note:\s*([\s\S]*?)(?=\n- |$)/i);
     const agentNote = agentNoteMatch ? agentNoteMatch[1].trim() : '';
 
@@ -1108,7 +1470,7 @@ async function getCallLog({ user, callLogId, authHeader }) {
     }
 }
 
-async function updateCallLog({ user, existingCallLog, authHeader, recordingLink, recordingDownloadLink, subject, note, startTime, duration, result, aiNote, transcript, additionalSubmission }) {
+async function updateCallLog({ user, existingCallLog, authHeader, recordingLink, recordingDownloadLink, subject, note, startTime, duration, result, aiNote, transcript, additionalSubmission, ringSenseTranscript, ringSenseSummary, ringSenseAIScore, ringSenseBulletedSummary, ringSenseLink }) {
     // ---------------------------------------
     // ---TODO.6: Implement call log update---
     // ---------------------------------------
@@ -1135,8 +1497,7 @@ async function updateCallLog({ user, existingCallLog, authHeader, recordingLink,
         `https://${hostname}/api/now/table/sys_journal_field?sysparm_query=element_id=${existingLogId}^element=work_notes&sysparm_fields=value,sys_created_on`,
         { headers: { Authorization: authHeader }, _operation: 'updateCallLog' }
     );
-    const originalNote = journalRes.data.result
-        .sort((a, b) => new Date(b.sys_created_on) - new Date(a.sys_created_on))[0]?.value || '';
+    const originalNote = latestCallLogNote(journalRes.data.result);
     const originalSubject = getLogRes?.data?.result?.short_description || '';
     let patchBody = {};
 
@@ -1163,14 +1524,22 @@ async function updateCallLog({ user, existingCallLog, authHeader, recordingLink,
     if (!!recordingLink && (user.userSettings?.addCallLogRecording?.value ?? true)) { logBody = upsertCallRecording({ body: logBody, recordingLink: decodeURIComponent(recordingLink) }); }
     if (!!aiNote && (user.userSettings?.addCallLogAiNote?.value ?? true)) { logBody = upsertAiNote({ body: logBody, aiNote }); }
     if (!!transcript && (user.userSettings?.addCallLogTranscript?.value ?? true)) { logBody = upsertTranscript({ body: logBody, transcript }); }
+    logBody = applyAceInsights({ body: logBody, user, ringSenseSummary, ringSenseBulletedSummary, ringSenseAIScore, ringSenseTranscript, ringSenseLink });
 
     patchBody = {
         short_description: subjectToUse,
         work_notes: logBody
     }
 
-    patchBody.u_call_duration = formatDuration(duration);
-    patchBody.u_call_result = result;
+    // Only touch the call fields when the update carries them. Server-side logging sends ACE
+    // insights as a separate update with no duration or result, and formatDuration(undefined)
+    // would overwrite the stored duration with "NaN".
+    if (duration != null && duration !== '') {
+        patchBody.u_call_duration = formatDuration(duration);
+    }
+    if (result) {
+        patchBody.u_call_result = result;
+    }
 
     const patchLog = await serviceNowApiClient.patch(
         `https://${hostname}/api/now/table/interaction/${existingLogId}`,
@@ -1179,6 +1548,34 @@ async function updateCallLog({ user, existingCallLog, authHeader, recordingLink,
             headers: { 'Authorization': authHeader }, _operation: 'updateCallLog'
         }
     );
+
+    // Auto-log creates the call log while the call is still going; the final duration/result and
+    // the recording come in later updates. Post what changed on the linked case too, so the case
+    // history matches the interaction. Only when it changed: repeated updates send the same values.
+    const decodedRecordingLink = recordingLink ? decodeURIComponent(recordingLink) : '';
+    // The create note keeps the link as RingCentral sent it (media=https%3A%2F%2F...), the update
+    // gets it decoded, so check both forms before calling it new.
+    const recordingAlreadyLogged = !!decodedRecordingLink && (originalNote.includes(decodedRecordingLink) || originalNote.includes(recordingLink));
+    const newRecordingLink = decodedRecordingLink && (user.userSettings?.addCallLogRecording?.value ?? true) && !recordingAlreadyLogged
+        ? decodedRecordingLink : '';
+    const lineOf = (body, label) => body.match(new RegExp(`- ${label}: (.+?)\\n`))?.[1]?.trim() || '';
+    const durationChanged = !!originalNote && lineOf(logBody, 'Duration') !== lineOf(originalNote, 'Duration');
+    const resultChanged = !!originalNote && lineOf(logBody, 'Result') !== lineOf(originalNote, 'Result');
+    if (newRecordingLink || durationChanged || resultChanged) {
+        // A failed company lookup must not fail the update; it just means no case note.
+        const updateCompany = await findCompany({ rcAccountId: user.rcAccountId, hostname }).catch(() => null);
+        await caseLink.addCallUpdateToLinkedCases({
+            enabled: await isCaseLinkingEnabledForCompany({ sequelize, companyId: updateCompany?.id }),
+            client: serviceNowApiClient,
+            hostname,
+            authHeader,
+            interactionSysId: existingLogId,
+            interactionNumber: getLogRes?.data?.result?.number,
+            recordingLink: newRecordingLink,
+            duration: (durationChanged || resultChanged) ? duration : undefined,
+            result: (durationChanged || resultChanged) ? result : undefined
+        });
+    }
 
     if (recordingDownloadLink) {
         console.log("Downloading Recorded File...");
@@ -1212,7 +1609,7 @@ async function updateCallLog({ user, existingCallLog, authHeader, recordingLink,
     };
 }
 
-async function createMessageLog({ user, contactInfo, authHeader, message, additionalSubmission, recordingLink, faxDocLink }) { // contactNumber is now ContactInfo.phoneNumber
+async function createMessageLog({ user, contactInfo, authHeader, message, additionalSubmission, recordingLink, faxDocLink, hashedAccountId }) { // contactNumber is now ContactInfo.phoneNumber
     // ---------------------------------------
     // ---TODO.7: Implement message logging---
     // ---------------------------------------
@@ -1261,9 +1658,12 @@ async function createMessageLog({ user, contactInfo, authHeader, message, additi
     const postBody = {
         short_description: `[${messageType}] ${message.direction} ${messageType} - ${contactInfo.name}`,
         work_notes: workNotes,
-        assigned_to: caller_id.data.result.id,
+        // Mapped CRM user when logged on behalf of an agent; otherwise the connected user.
+        assigned_to: (await userMapping.getAssignedCrmUserId({ additionalSubmission, hashedAccountId })) || caller_id.data.result.id,
         opened_for: contactInfo.id
     };
+    const messageDirection = toInteractionDirection(message?.direction);
+    if (messageDirection) postBody.direction = messageDirection;
 
     if (message?.startTime) {
         postBody.opened_at = message.startTime;
@@ -1593,16 +1993,28 @@ async function uploadToServiceNow(s3Url, hostname, accessToken, sys_id, fileName
 
         await s3Helper.deleteObject(s3Key, "audio");
         console.log("File deleted from S3:", s3Key);
+        return true;
 
     } catch (error) {
         console.log("Error uploading file:", error.response ? error.response.data : error.message);
+        return false;
     }
+}
+
+// Latest call-log note on an interaction. Skips the case-link notes caseLink.ts may add there, so
+// the call-log body is never rebuilt from one of them.
+function latestCallLogNote(journalEntries) {
+    return (journalEntries || [])
+        .filter(entry => !caseLink.isCaseLinkNote(entry?.value))
+        .sort((a, b) => new Date(b.sys_created_on) - new Date(a.sys_created_on))[0]?.value || '';
 }
 
 exports.getAuthType = getAuthType;
 exports.getBasicAuth = getBasicAuth;
 exports.getOauthInfo = getOauthInfo;
+exports.checkAndRefreshAccessToken = checkAndRefreshAccessToken;
 exports.getUserInfo = getUserInfo;
+exports.getUserList = getUserList;
 exports.createCallLog = createCallLog;
 exports.updateCallLog = updateCallLog;
 exports.getCallLog = getCallLog;
@@ -1614,4 +2026,7 @@ exports.createContact = createContact;
 exports.unAuthorize = unAuthorize;
 exports.upsertCallDisposition = upsertCallDisposition;
 exports.getLicenseStatus = getLicenseStatus
+exports.buildOverridingFormatNumbers = buildOverridingFormatNumbers;
+exports.generateFormatsFromE164 = generateFormatsFromE164;
+exports.isSameDialledNumber = isSameDialledNumber;
 export { };
