@@ -34,7 +34,7 @@ function loadConnector(name) {
     validateLicenseOrFail: jest.fn().mockResolvedValue(null),
     getLicenseStatus: jest.fn()
   }));
-  jest.doMock('@app-connect/core/models/callLogModel', () => ({ CallLogModel: { findOne: jest.fn().mockResolvedValue(null) } }));
+  jest.doMock('@app-connect/core/models/callLogModel', () => ({ CallLogModel: { findOne: jest.fn().mockResolvedValue(null), update: jest.fn().mockResolvedValue([1]) } }));
   jest.doMock('../../src/connectors/shared/analytics', () => ({ trackAnalytics: jest.fn().mockResolvedValue(undefined) }));
   const connector = require(`../../src/connectors/${name}`);
   return { connector, client };
@@ -197,7 +197,7 @@ describe('ServiceTitan ACE call log', () => {
 
   test('createCallLog writes every ACE field with its proper name', async () => {
     const { res, text } = await create();
-    expect(res.logId).toBe('777_note');
+    expect(res.logId).toBe('customer/555');
     expect(text).toContain('ACE Insights:');
     expect(text).toContain('ACE Summary:\nBob asked about the corner.');
     expect(text).toContain('ACE Bulleted Summary:\n- Point one\n- Point two');
@@ -239,7 +239,7 @@ describe('ServiceTitan ACE call log', () => {
   test('updateCallLog adds the ACE block to a log that had none and keeps the other fields', async () => {
     const old = (await create({})).text;
     const { res, text, client } = await update(old, { ...ACE, duration: 72 });
-    expect(res.logId).toBe('778_note');
+    expect(res.logId).toBe('customer/555');
     expect(text).toContain('ACE Summary:\nBob asked about the corner.');
     expect(text).toContain('ACE Link: https://ace.ringcentral.com/calls/abc');
     expect(text).toContain('Agent Notes:\nFrom auto logging (Pending)');

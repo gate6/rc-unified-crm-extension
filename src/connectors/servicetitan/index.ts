@@ -100,8 +100,10 @@ function findCallLogNote(notes, sessionId, legacyNoteId) {
 // Summary written onto a job raised from an interaction, so a dispatcher opening the job can see
 // where it came from.
 function newJobSummaryFor(interactionKind, direction) {
-    const directionPrefix = direction ? `${String(direction).toLowerCase()} ` : '';
-    return `Opened from a ${directionPrefix}RingCentral ${interactionKind}.`;
+    const directionWord = direction ? String(direction).toLowerCase() : '';
+    const article = /^[aeiou]/.test(directionWord) ? 'an' : 'a';
+    const kind = String(interactionKind ?? '').toLowerCase() === 'sms' ? 'SMS' : interactionKind;
+    return `Opened from ${article} ${directionWord ? `${directionWord} ` : ''}RingCentral ${kind}.`;
 }
 
 async function getLicenseStatus({ userId }) {
@@ -1063,16 +1065,21 @@ async function updateCallLog({ user, existingCallLog, recordingLink, note, aiNot
     // The id is a page path, so it does not change as the note behind it is replaced.
     newLogId = jobId ? jobs.buildJobLogId(jobId) : jobs.buildCustomerLogId(contactId);
 
-    const logID_db = await CallLogModel.findOne({
-        where: {
-            thirdPartyLogId: existingCallLog.thirdPartyLogId,
-            contactId
-        }
-    });
-
-    if (logID_db) {
-        logID_db.thirdPartyLogId = newLogId;
-        await logID_db.save();
+    // Several calls share a log id now that it is a page path (every call on one job reads
+    // `Job/Index/{jobId}`), so the row is addressed by its full primary key: looking it up by log
+    // id would rewrite whichever call happened to match.
+    if (existingCallLog.thirdPartyLogId !== newLogId) {
+        await CallLogModel.update(
+            { thirdPartyLogId: newLogId },
+            {
+                where: {
+                    id: existingCallLog.id,
+                    sessionId: existingCallLog.sessionId,
+                    extensionNumber: existingCallLog.extensionNumber ?? '',
+                    hashedExtensionId: existingCallLog.hashedExtensionId ?? ''
+                }
+            }
+        );
     }
 
     apiLog.logSuccess('ServiceTitan', 'updateCallLog', { logId: newLogId, contactId, jobId: jobId ?? null });
@@ -1455,15 +1462,16 @@ ${faxDocLink}
         newLogId = jobs.buildJobLogId(jobId);
     }
 
-    const messageLogID_db = await MessageLogModel.findOne({
-        where: {
-            thirdPartyLogId: existingMessageLog.thirdPartyLogId
-        }
-    });
-
-    if (messageLogID_db) {
-        messageLogID_db.thirdPartyLogId = newLogId;
-        await messageLogID_db.save();
+    // Every message of a thread carries the thread's log id, and other threads can share it (all
+    // threads on one job read `Job/Index/{jobId}`), so only this conversation's rows are moved.
+    if (existingMessageLog.thirdPartyLogId !== newLogId) {
+        const conversationScope = existingMessageLog.conversationLogId
+            ? { conversationLogId: existingMessageLog.conversationLogId }
+            : { id: existingMessageLog.id };
+        await MessageLogModel.update(
+            { thirdPartyLogId: newLogId },
+            { where: { thirdPartyLogId: existingMessageLog.thirdPartyLogId, ...conversationScope } }
+        );
     }
 
     apiLog.logSuccess('ServiceTitan', 'updateMessageLog', { logId: newLogId, contactId, jobId: jobId ?? null, apiEndpoint: updateMessageLogUrl });
@@ -1659,6 +1667,8 @@ exports.getLicenseStatus = getLicenseStatus;
 function getAppointmentPlatformAdditionalInfo(user) {
     return user?.dataValues?.platformAdditionalInfo || user?.platformAdditionalInfo || {};
 }
+// Internal helpers exposed for unit tests only.
+exports.__test = { newJobSummaryFor };
 exports.appointmentHelpers = {
     getCrmBaseUrl,
     getTenantIds: (user) => {

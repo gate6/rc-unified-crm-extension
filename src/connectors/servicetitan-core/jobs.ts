@@ -176,7 +176,9 @@ function buildJobOptions({ jobs, allowCreate, defaultJobTypeName }) {
             ? {
                 const: JOB_OPTION_NONE,
                 title: `Default: ${defaultJobTypeName}`,
-                description: `Uses the customer's open ${defaultJobTypeName} job, or opens one`
+                description: allowCreate
+                    ? `Uses the customer's open ${defaultJobTypeName} job, or opens one`
+                    : `Uses the customer's open ${defaultJobTypeName} job, if there is one`
             }
             : { const: JOB_OPTION_NONE, title: JOB_OPTION_NONE_TITLE },
         ...jobs.map(job => ({
@@ -352,6 +354,13 @@ async function resolveDefaultJob({ user, crmBaseUrl, tenantId, auth, stAppKey, c
             // auto-logged call its job for as long as it goes unnoticed.
             console.warn(`[ServiceTitan] resolveDefaultJob: no active job type matches the configured default job "${defaultJobTypeName}" — check the spelling in settings.`);
             return { jobId: null, warning: `No job type called "${defaultJobTypeName}" exists, so it was logged to the customer only.` };
+        }
+
+        // The default only reuses work when an admin has not allowed raising new jobs. Without this
+        // check every automatically logged call from a customer with no open job of that type books
+        // a job and an appointment.
+        if (!isJobCreationEnabled(user)) {
+            return { jobId: null, warning: `There is no open ${defaultJobTypeName} job and creating jobs is switched off, so it was logged to the customer only.` };
         }
 
         const job = await createJobForCustomer({
