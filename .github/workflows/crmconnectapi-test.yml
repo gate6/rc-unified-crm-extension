@@ -3,16 +3,16 @@ name: Deploy code to API server
 on:
   push:
     branches:
-      - test-gate6
+      - test
 
 jobs:
   preview:
     name: Deploy to Test Environment
     runs-on: runner-253.106
 
-    # 👇 Add this block
+    # Add this block
     environment:
-      name: test
+      name: crmconnectapi-test
     
     steps:
       - name: Checkout source code
@@ -43,9 +43,12 @@ jobs:
           key: ${{ secrets.SSH_USER_KEY_TEST }}
           port: ${{ vars.PORT }}
           script: |
-            cd /home/rc-crmapi/public_html
+            cd /home/crmconnectapi/public_html
             unzip -o api.zip
             rm -rf api.zip
-            npm install
-            pm2 stop src/server.js || true
-            pm2 start src/server.js
+            npm install --include=dev
+            # compiles src + packages/core into .ts-build/ and packages/core/dist/
+            npm run build:ts
+            pm2 delete crmconnectapi || true
+            pm2 start .ts-build/src/server.js --name crmconnectapi --update-env
+            pm2 save

@@ -1,6 +1,6 @@
 {
   "name": "rc-unified-crm-extension-server",
-  "version": "1.7.37",
+  "version": "2.0.7",
   "description": "RingCentral App Connect",
   "main": ".ts-build/src/index.js",
   "types": ".ts-build/src/index.d.ts",
@@ -53,16 +53,16 @@
     "@aws-sdk/s3-request-presigner": "^3.750.0",
     "awesome-phonenumber": "^5.6.0",
     "aws-sdk": "^2.1692.0",
-    "axios": "^1.12.2",
+    "axios": "^1.21.0",
     "body-parser": "^1.20.1",
     "client-oauth2": "^4.3.3",
     "cors": "^2.8.5",
     "country-state-city": "^3.2.1",
     "deasync": "^0.1.30",
     "dotenv": "^16.0.3",
-    "express": "^4.22.1",
+    "express": "^4.22.3",
     "googleapis": "^148.0.0",
-    "moment": "^2.29.4",
+    "moment": "^2.31.0",
     "moment-timezone": "^0.5.39",
     "mysql2": "^3.11.0",
     "pg": "^8.8.0",
@@ -89,13 +89,45 @@
     "serverless-deployment-bucket": "^1.6.0",
     "serverless-plugin-log-retention": "^2.1.0",
     "shelljs": "^0.8.5",
-    "simple-git": "^3.14.1",
+    "simple-git": "^3.36.0",
     "sqlite3": "^5.1.7",
     "supertest": "^6.3.1",
     "typescript": "^5.6.3"
   },
   "overrides": {
-    "js-object-utilities": "2.2.1"
+    "@tootallnate/once": "2.0.1",
+    "dynamodb-local": {
+      "tar": "7.5.22"
+    },
+    "fast-xml-parser": "5.12.0",
+    "js-object-utilities": "2.2.1",
+    "qs": "6.17.1",
+    "proxy-addr@2": "2.0.8",
+    "nanoid@3": "3.3.20",
+    "fast-uri@3": "3.1.9",
+    "follow-redirects@1": "1.16.2",
+    "express@4": {
+      "debug": "4.4.3",
+      ".": "$express"
+    },
+    "body-parser": {
+      "debug": "4.4.3"
+    },
+    "send@0.19": {
+      "debug": "4.4.3"
+    },
+    "finalhandler@1": {
+      "debug": "4.4.3"
+    },
+    "sequelize": {
+      "uuid": "11.1.1"
+    },
+    "googleapis-common": {
+      "uuid": "11.1.1"
+    },
+    "gaxios": {
+      "uuid": "11.1.1"
+    }
   },
   "bugs": {
     "url": "https://github.com/ringcentral/rc-unified-crm-extension/issues"
